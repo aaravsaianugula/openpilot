@@ -11,7 +11,7 @@ $nvdrs = "$root\repo\.elantra\laptop_gpu\nvdrs.py"
 $saved = "$root\power_saved.json"
 
 # the branch's latest server and protocol, all or nothing; offline keeps what is here
-$files = ".elantra/laptop_gpu/server.py", ".elantra/laptop_gpu/nvdrs.py", ".elantra/laptop_gpu/status.ps1", ".elantra/fetch_lfs_object.py", "openpilot/selfdrive/modeld/laptop.py"
+$files = ".elantra/laptop_gpu/server.py", ".elantra/laptop_gpu/nvdrs.py", ".elantra/laptop_gpu/status.ps1", ".elantra/laptop_gpu/link_bench.py",".elantra/fetch_lfs_object.py", "openpilot/selfdrive/modeld/laptop.py"
 try {
   foreach ($f in $files) {
     New-Item -ItemType Directory -Force (Split-Path "$root\new\$f") | Out-Null

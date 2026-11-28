@@ -4,6 +4,7 @@ Round trips through the real link, on the comma: full-size frames to the laptop 
 timed like modeld's watchdog (openpilot/selfdrive/modeld/laptop.py), without touching modeld.
 
     python link_bench.py [--frames 6000] [--ref <upstream ref>]   (default ref: the chestnut model selected on the comma)
+    python link_bench.py --host 127.0.0.1 --ref <ref>            (on the laptop: the server alone, no cable)
 
 Brings the aux-port gadget up if it is down. Loads laptop.py from this checkout by path, so it runs
 from a copy of the two files on a comma that is still on another branch.
@@ -39,20 +40,22 @@ def main() -> int:
   ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
   ap.add_argument("--frames", type=int, default=6000)
   ap.add_argument("--ref")
+  ap.add_argument("--host", help="skip the comma's gadget link and connect here")
   args = ap.parse_args()
   ref = args.ref
   if ref is None:
     from openpilot.common.params import Params
     ref = (Params().get("ModelManager_ActiveBundleChestnut") or {}).get("ref")
-  for _ in range(30):
+  for _ in range(0 if args.host else 30):
     if link.ensure_link():
       break
     time.sleep(1)
   else:
-    print("no laptop on the aux port (gadget link down)")
-    return 1
+    if not args.host:
+      print("no laptop on the aux port (gadget link down)")
+      return 1
 
-  sock = socket.create_connection((link.HOST, link.PORT), timeout=5)
+  sock = socket.create_connection((args.host or link.HOST, link.PORT), timeout=5)
   sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
   link.send_msg(sock, {"ref": ref, "name": ref})
   sock.settimeout(60)
