@@ -107,6 +107,7 @@ def check_offline_resolve():
       urllib.request.urlopen = lambda url, timeout: (_ for _ in ()).throw(OSError("offline"))
       assert server.resolve("abc") == ("a" * 64, 5), "cached ref resolves offline"
       assert server.resolve("never-seen") is None
+      assert server.resolve(next(iter(server.HF_ONNX))) == next(iter(server.HF_ONNX.values()))[:2], "HF-published ONNX resolves offline"
     finally:
       urllib.request.urlopen = real
 
