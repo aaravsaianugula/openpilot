@@ -3,6 +3,9 @@
 param([string]$Branch = "master", [switch]$Prepare, [string]$Local)
 $root = "$env:ProgramData\laptop_gpu"
 $python = "$root\venv\Scripts\python.exe"
+# that python.exe is only a launcher that starts this one as a second process; run it directly as the venv,
+# one process (High priority, the firewall rule's program)
+$base = "$env:ProgramFiles\Python312\python.exe"
 $server = "$root\repo\.elantra\laptop_gpu\server.py"
 $nvdrs = "$root\repo\.elantra\laptop_gpu\nvdrs.py"
 $saved = "$root\power_saved.json"
@@ -77,7 +80,8 @@ while ($true) {
     [void][LG.P]::SetThreadExecutionState([uint32]2147483649)  # ES_CONTINUOUS | ES_SYSTEM_REQUIRED, held by this thread while it lives
   } elseif ($linked) { Exit-Linked; $linked = $false }
   if ($null -eq $proc -or $proc.HasExited) {
-    $proc = Start-Process $python -ArgumentList "`"$server`"" -NoNewWindow -PassThru -RedirectStandardOutput "$root\server.log" -RedirectStandardError "$root\server.err"
+    $env:__PYVENV_LAUNCHER__ = $python  # what the launcher itself passes: the venv's prefix and site-packages
+    $proc = Start-Process $base -ArgumentList "`"$server`"" -NoNewWindow -PassThru -RedirectStandardOutput "$root\server.log" -RedirectStandardError "$root\server.err"
   }
   Start-Sleep 5
 }

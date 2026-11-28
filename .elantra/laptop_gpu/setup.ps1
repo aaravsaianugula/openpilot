@@ -23,7 +23,8 @@ if ($LASTEXITCODE) { throw "pip install failed" }
 # only the comma's end of the USB link may reach the server
 # (the adapter does not exist yet: start.ps1 adds -InterfaceAlias when the link comes up)
 Remove-NetFirewallRule -Name LaptopGpu -ErrorAction SilentlyContinue
-New-NetFirewallRule -Name LaptopGpu -DisplayName "Laptop GPU (comma)" -Direction Inbound -Program "$root\venv\Scripts\python.exe" -Protocol TCP -LocalPort 8390 -RemoteAddress 192.168.250.1 -Action Allow | Out-Null
+# the program is the base interpreter: start.ps1 runs it as the venv, and it (not the venv launcher) owns the socket
+New-NetFirewallRule -Name LaptopGpu -DisplayName "Laptop GPU (comma)" -Direction Inbound -Program $py -Protocol TCP -LocalPort 8390 -RemoteAddress 192.168.250.1 -Action Allow | Out-Null
 
 # code, then every chestnut model comma published weights for, fetched and checked against the CPU (a while the first time)
 if ($Local) { Copy-Item "$Local\.elantra\laptop_gpu\start.ps1" "$root\start.ps1" -Force }

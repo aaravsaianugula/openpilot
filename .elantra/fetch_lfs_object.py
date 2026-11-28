@@ -42,6 +42,7 @@ from pathlib import Path
 # sunnypilot. Listed as a fallback rather than a replacement: our own store holds sunnypilot's
 # own assets, which comma's does not have, so repointing lfs.url wholesale would break those.
 FALLBACK_ENDPOINTS = (
+    "https://huggingface.co/commaai/openpilot-lfs.git/info/lfs",  # comma's .lfsconfig since Nov 2026; gitlab lacks newer blobs
     "https://gitlab.com/commaai/openpilot-lfs.git/info/lfs",
 )
 

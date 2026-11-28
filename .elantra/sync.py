@@ -144,6 +144,8 @@ OVERLAY_ADDED = [
     # Laptop GPU in place of a chestnut: the comma half (aux-port gadget, client, protocol). The laptop
     # half is .elantra/laptop_gpu. Paired with its four call sites in OVERLAY_MODIFIED below.
     "openpilot/selfdrive/modeld/laptop.py",
+    "openpilot/selfdrive/modeld/tests/__init__.py",
+    "openpilot/selfdrive/modeld/tests/test_laptop.py",
 ]
 
 # Upstream files we modify. Kept deliberately tiny -- this is the only conflict surface in
@@ -193,6 +195,9 @@ OVERLAY_MODIFIED = [
     # downloading chestnut binaries the laptop cannot use (1.7 GB each on a /data that runs ~90% full).
     "openpilot/sunnypilot/models/helpers.py",
     "openpilot/sunnypilot/models/manager.py",
+    # The laptopGpuLagging alert (LaptopGpuLagging param, custom.capnp @26): raised by selfdrived, defined in events.
+    "openpilot/selfdrive/selfdrived/selfdrived.py",
+    "openpilot/sunnypilot/selfdrive/selfdrived/events.py",
 ]
 
 # Paths that legitimately move between builds without being overlay files. The submodule gitlink

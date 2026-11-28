@@ -333,7 +333,9 @@ def bench(frames: int) -> None:
       model.step()
       times.append((time.perf_counter() - t) * 1e3)
     times = np.array(times[10:])
-    print(f"{p['name']}: median {np.median(times):.2f} ms, p99 {np.percentile(times, 99):.2f} ms, max {times.max():.2f} ms (diff {p['diff']:.4f})", flush=True)
+    print(f"{p['name']}: {len(times)} frames, median {np.median(times):.2f} ms, p99 {np.percentile(times, 99):.2f} ms, max {times.max():.2f} ms, "
+          f">{link.LAG_FRAME * 1e3:.0f} ms {int(np.sum(times > link.LAG_FRAME * 1e3))}, >{link.FRAME_TIMEOUT * 1e3:.0f} ms {int(np.sum(times > link.FRAME_TIMEOUT * 1e3))} "
+          f"(diff {p['diff']:.4f})", flush=True)
     del model
 
 
