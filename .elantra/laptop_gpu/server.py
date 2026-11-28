@@ -289,9 +289,11 @@ def serve_one(conn: socket.socket, models: dict) -> None:
   found = resolve(ref) if ref else None
   if found is None:
     ready = sorted(p["name"] for p in prepared().values())
+    log(f"refused {name}: no ONNX")
     return link.send_msg(conn, {"ok": False, "error": f"{name} ships only as AMD binaries for a real chestnut; this laptop runs: {', '.join(ready)}"})
   oid, size = found
   if oid not in prepared():
+    log(f"refused {name}: not prepared yet, preparing")
     prepare_in_background(oid, size, name)
     return link.send_msg(conn, {"ok": False, "error": f"preparing {name} for this GPU, ready on a later drive"})
   if oid not in models:
@@ -301,12 +303,32 @@ def serve_one(conn: socket.socket, models: dict) -> None:
   model = models[oid]
   model.reset()
   link.send_msg(conn, {"ok": True, "model": name, "dev": model.dev, "feed": model.feed, "output_slices": model.slices, "output_numel": model.numel})
-  print(f"serving {name} on {model.dev}", flush=True)
+  log(f"serving {name} on {model.dev}")
   frame = memoryview(model.host)
-  while True:
-    link.recv_into(conn, frame)
-    seq, = link.FRAME.unpack_from(model.host)
-    conn.sendall(link.REPLY.pack(seq) + model.step().tobytes())
+  steps = []
+  try:
+    while True:
+      link.recv_into(conn, frame)
+      seq, = link.FRAME.unpack_from(model.host)
+      t = time.perf_counter()
+      out = model.step()
+      steps.append(time.perf_counter() - t)
+      conn.sendall(link.REPLY.pack(seq) + out.tobytes())
+      if len(steps) % 6000 == 0:  # every 5 min of driving, so a live tail over ssh shows how it is going
+        log(step_stats(name, steps))
+  finally:
+    if steps:
+      log(step_stats(name, steps))
+
+
+def log(msg: str) -> None:
+  print(f"{time.strftime('%m-%d %H:%M:%S')} {msg}", flush=True)
+
+
+def step_stats(name: str, steps: list) -> str:
+  ms = np.array(steps) * 1e3
+  return (f"{name}: {len(ms)} frames, GPU median {np.median(ms):.1f} ms, p99 {np.percentile(ms, 99):.1f} ms, max {ms.max():.1f} ms, "
+          f">{link.LAG_FRAME * 1e3:.0f} ms {int(np.sum(ms > link.LAG_FRAME * 1e3))}")
 
 
 def serve() -> None:
@@ -315,9 +337,9 @@ def serve() -> None:
     oid, size, name = json.loads((CACHE / ".git/lfs/last_model").read_text())
     models[oid] = Model(prepare(oid, size, name))
   except Exception as e:
-    print(f"no model preloaded: {e!r}", flush=True)
+    log(f"no model preloaded: {e!r}")
   srv = socket.create_server(("0.0.0.0", link.PORT))
-  print(f"listening on :{link.PORT}", flush=True)
+  log(f"listening on :{link.PORT}")
   while True:
     conn, addr = srv.accept()
     conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
@@ -325,7 +347,7 @@ def serve() -> None:
     try:
       serve_one(conn, models)
     except (OSError, ConnectionError) as e:
-      print(f"{addr[0]} gone: {e!r}", flush=True)
+      log(f"{addr[0]} gone: {e!r}")
     finally:
       conn.close()
 

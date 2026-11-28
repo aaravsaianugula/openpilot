@@ -11,7 +11,7 @@ $nvdrs = "$root\repo\.elantra\laptop_gpu\nvdrs.py"
 $saved = "$root\power_saved.json"
 
 # the branch's latest server and protocol, all or nothing; offline keeps what is here
-$files = ".elantra/laptop_gpu/server.py", ".elantra/laptop_gpu/nvdrs.py", ".elantra/fetch_lfs_object.py", "openpilot/selfdrive/modeld/laptop.py"
+$files = ".elantra/laptop_gpu/server.py", ".elantra/laptop_gpu/nvdrs.py", ".elantra/laptop_gpu/status.ps1", ".elantra/fetch_lfs_object.py", "openpilot/selfdrive/modeld/laptop.py"
 try {
   foreach ($f in $files) {
     New-Item -ItemType Directory -Force (Split-Path "$root\new\$f") | Out-Null
@@ -75,11 +75,12 @@ while ($true) {
       New-NetIPAddress -InterfaceIndex $i -IPAddress 192.168.250.2 -PrefixLength 24 | Out-Null
       Set-NetConnectionProfile -InterfaceIndex $i -NetworkCategory Private -ErrorAction SilentlyContinue
     }
-    Set-NetFirewallRule -Name LaptopGpu -InterfaceAlias $a.Name -ErrorAction SilentlyContinue
+    Set-NetFirewallRule -Name LaptopGpu, LaptopGpuSsh -InterfaceAlias $a.Name -ErrorAction SilentlyContinue
     if (-not $linked) { Enter-Linked; $linked = $true }
     [void][LG.P]::SetThreadExecutionState([uint32]2147483649)  # ES_CONTINUOUS | ES_SYSTEM_REQUIRED, held by this thread while it lives
   } elseif ($linked) { Exit-Linked; $linked = $false }
   if ($null -eq $proc -or $proc.HasExited) {
+    foreach ($f in "log", "err") { Move-Item "$root\server.$f" "$root\server.prev.$f" -Force -ErrorAction SilentlyContinue }  # keep the crashed run's log
     $env:__PYVENV_LAUNCHER__ = $python  # what the launcher itself passes: the venv's prefix and site-packages
     $proc = Start-Process $base -ArgumentList "`"$server`"" -NoNewWindow -PassThru -RedirectStandardOutput "$root\server.log" -RedirectStandardError "$root\server.err"
   }

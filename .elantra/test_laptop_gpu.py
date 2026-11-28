@@ -115,6 +115,9 @@ def check_link_bench_stats():
   import link_bench
   s = link_bench.stats(np.array([.02] * 10 + [.06] * 3 + [.02] * 5 + [.06] * 2 + [.2]))
   assert ">50 ms 6, >100 ms 1, fallbacks (3 in a row >50 ms) 2," in s, s
+  import server
+  s = server.step_stats("m", [.02, .02, .06])
+  assert s.startswith("m: 3 frames, GPU median 20.0 ms") and s.endswith(">50 ms 1"), s
 
 
 if __name__ == "__main__":

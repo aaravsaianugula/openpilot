@@ -25,6 +25,12 @@ if ($LASTEXITCODE) { throw "pip install failed" }
 Remove-NetFirewallRule -Name LaptopGpu -ErrorAction SilentlyContinue
 # the program is the base interpreter: start.ps1 runs it as the venv, and it (not the venv launcher) owns the socket
 New-NetFirewallRule -Name LaptopGpu -DisplayName "Laptop GPU (comma)" -Direction Inbound -Program $py -Protocol TCP -LocalPort 8390 -RemoteAddress 192.168.250.1 -Action Allow | Out-Null
+# ssh through the comma in the car (ssh -J comma@<comma> <user>@192.168.250.2), when OpenSSH Server is installed
+if (Get-Service sshd -ErrorAction SilentlyContinue) {
+  Set-Service sshd -StartupType Automatic; Start-Service sshd
+  Remove-NetFirewallRule -Name LaptopGpuSsh -ErrorAction SilentlyContinue
+  New-NetFirewallRule -Name LaptopGpuSsh -DisplayName "Laptop GPU ssh (comma)" -Direction Inbound -Protocol TCP -LocalPort 22 -RemoteAddress 192.168.250.1 -Action Allow | Out-Null
+}
 
 # code, then every chestnut model comma published weights for, fetched and checked against the CPU (a while the first time)
 if ($Local) { Copy-Item "$Local\.elantra\laptop_gpu\start.ps1" "$root\start.ps1" -Force }
