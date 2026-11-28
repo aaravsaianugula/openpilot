@@ -185,13 +185,11 @@ class LaptopModel:
 def connect() -> tuple[socket.socket, dict]:
   """Handshake with the laptop server (blocks up to ~65 s); raises on any problem."""
   from openpilot.common.params import Params
-  params = Params()
-  bundle = params.get("ModelManager_ActiveBundleChestnut") or {}
-  override = params.get("LaptopGpuModel")  # an upstream ref the laptop serves that sunnypilot has not catalogued yet
+  bundle = Params().get("ModelManager_ActiveBundleChestnut") or {}
   sock = socket.create_connection((HOST, PORT), timeout=5)
   try:
     sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-    send_msg(sock, {"ref": override, "name": None} if override else {"ref": bundle.get("ref"), "name": bundle.get("display_name")})
+    send_msg(sock, {"ref": bundle.get("ref"), "name": bundle.get("display_name")})
     sock.settimeout(60)  # loading a cached model onto the laptop GPU
     hello = recv_msg(sock)
     if not hello.get("ok"):

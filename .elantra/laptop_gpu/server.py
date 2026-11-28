@@ -38,12 +38,10 @@ CHESTNUT_CATALOG = "https://raw.githubusercontent.com/sunnypilot/sunnypilot-mode
 LFS_ENDPOINTS = ["https://huggingface.co/sunnypilot/sunnypilot-lfs.git/info/lfs", *lfs.FALLBACK_ENDPOINTS,
                  "https://huggingface.co/commaai/openpilot_driving_models.git/info/lfs"]
 # openpilot ships these only as tinygrad pkl; comma publishes their ONNX on huggingface.co/commaai/openpilot_driving_models
-# under <training run>/<steps>, the run named in the model commit's message. ref -> (oid, size, name)
+# under <training run>/<steps>, the run named in the model commit's message. ref -> (oid, size).
+# Fairy Tale 2 (PR 39490, 2e54b310/24576, oid d2523a08) is left out: it fails the GPU gate here (diff 0.118).
 HF_ONNX = {
-  "be5faaedf153f7f1d1303d2b74f20b1b784605aa": ("be6030a8b0c6a5a0d8b77675c6f1bd652ccfc32c818fbb914b2bc4a8799345b7", 766137036,
-                                               "Fairy Tale Model v1.1 (November 20, 2026)"),  # 3f1a78e6/32768
-  "66bb29396d9e42e5531b9f9bdac3388908810431": ("d2523a08c8228028358d260368f28c69afbf2b9210a32df4e9afcacb9b528737", 749774001,
-                                               "Fairy Tale 2 (commaai/openpilot#39490)"),  # 2e54b310/24576, padded attention
+  "be5faaedf153f7f1d1303d2b74f20b1b784605aa": ("be6030a8b0c6a5a0d8b77675c6f1bd652ccfc32c818fbb914b2bc4a8799345b7", 766137036),  # Fairy Tale v1.1, 3f1a78e6/32768
 }
 SKIP = 4  # MODEL_RUN_FREQ / MODEL_CONTEXT_FREQ: the history keeps every 4th frame
 MAX_DIFF = 0.05  # |gpu - cpu| / (1 + |cpu|): fp16 rounding gives ~0.015, a broken backend was off by ~150
@@ -58,7 +56,7 @@ _preparing: set[str] = set()
 def resolve(ref: str) -> tuple[str, int] | None:
   """(oid, size) of the big ONNX comma published for `ref`; None for the AMD-binary-only models (Sep 16 2026 on)."""
   if ref in HF_ONNX:
-    return HF_ONNX[ref][:2]
+    return HF_ONNX[ref]
   refs = json.loads(REFS.read_text()) if REFS.is_file() else {}
   if ref in refs:
     return tuple(refs[ref])
@@ -292,17 +290,11 @@ def prepare_catalog() -> None:
       prepare(*found, b["display_name"])
     except Exception as e:
       print(f"{b['display_name']}: {e!r}", flush=True)
-  for oid, size, name in HF_ONNX.values():  # the ones sunnypilot has not catalogued yet, picked with LaptopGpuModel on the comma
-    try:
-      prepare(oid, size, name)
-    except Exception as e:
-      print(f"{name}: {e!r}", flush=True)
 
 
 def serve_one(conn: socket.socket, models: dict) -> None:
   hello = link.recv_msg(conn)
-  ref = hello.get("ref")
-  name = hello.get("name") or (HF_ONNX[ref][2] if ref in HF_ONNX else ref or "comma's default big model")
+  ref, name = hello.get("ref"), hello.get("name") or "comma's default big model"
   found = resolve(ref) if ref else None
   if found is None:
     ready = sorted(p["name"] for p in prepared().values())
