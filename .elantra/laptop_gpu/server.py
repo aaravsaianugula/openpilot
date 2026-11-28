@@ -42,17 +42,24 @@ SESSION_TIMEOUT = 10  # a comma that goes this long without a frame is gone
 # one graph launch per frame (4x faster, no jitter); NHWC convs with the bias fused in: 11% faster, same gate diff
 CUDA_EP = {"enable_cuda_graph": "1", "cudnn_conv_algo_search": "EXHAUSTIVE", "prefer_nhwc": "1", "fuse_conv_bias": "1"}
 TYPES = {"tensor(float)": "float32", "tensor(float16)": "float16", "tensor(uint8)": "uint8"}
+REFS = CACHE / ".git/lfs/refs.json"  # ref -> [oid, size] once looked up: in the car the comma link is the only network
 _preparing: set[str] = set()
 
 
 def resolve(ref: str) -> tuple[str, int] | None:
   """(oid, size) of the big ONNX comma published at `ref`; None for the AMD-binary-only models (Sep 16 2026 on)."""
+  refs = json.loads(REFS.read_text()) if REFS.is_file() else {}
+  if ref in refs:
+    return tuple(refs[ref])
   for path in ONNX_PATHS:
     try:
       with urllib.request.urlopen(f"{COMMA}/{ref}/{path}", timeout=10) as r:
-        return lfs.parse_pointer(r.read().decode())
+        found = lfs.parse_pointer(r.read().decode())
     except Exception:
-      pass
+      continue
+    REFS.parent.mkdir(parents=True, exist_ok=True)
+    REFS.write_text(json.dumps(refs | {ref: found}))  # a ref is a commit: its pointer never changes
+    return found
   return None
 
 

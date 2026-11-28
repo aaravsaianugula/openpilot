@@ -85,7 +85,36 @@ def main():
     raise AssertionError("a model whose frames differ from the comma warp must be refused")
   except RuntimeError:
     pass
+  check_offline_resolve()
+  check_link_bench_stats()
   print("laptop gpu protocol: ok")
+
+
+def check_offline_resolve():
+  """The car has no internet: a ref looked up once must still resolve with GitHub unreachable."""
+  import tempfile
+  import urllib.request
+  sys.path.insert(0, str(REPO / ".elantra/laptop_gpu"))
+  import server
+  pointer = f"version https://git-lfs.github.com/spec/v1\noid sha256:{'a' * 64}\nsize 5\n".encode()
+  online = lambda url, timeout: type("R", (), {"__enter__": lambda s: s, "__exit__": lambda s, *a: None, "read": lambda s: pointer})()  # noqa: E731
+  real = urllib.request.urlopen
+  with tempfile.TemporaryDirectory() as d:
+    server.REFS = Path(d) / "lfs/refs.json"
+    try:
+      urllib.request.urlopen = online
+      assert server.resolve("abc") == ("a" * 64, 5)
+      urllib.request.urlopen = lambda url, timeout: (_ for _ in ()).throw(OSError("offline"))
+      assert server.resolve("abc") == ("a" * 64, 5), "cached ref resolves offline"
+      assert server.resolve("never-seen") is None
+    finally:
+      urllib.request.urlopen = real
+
+
+def check_link_bench_stats():
+  import link_bench
+  s = link_bench.stats(np.array([.02] * 10 + [.06] * 3 + [.02] * 5 + [.06] * 2 + [.2]))
+  assert ">50 ms 6, >100 ms 1, fallbacks (3 in a row >50 ms) 2," in s, s
 
 
 if __name__ == "__main__":
