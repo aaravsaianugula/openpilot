@@ -148,6 +148,9 @@ COAST_DV = 2.0           # m/s, ... and heading this far below our speed (a lead
                          # coasting it 7-10 s drifted the gap 9 m long, then the lift jumped to +1.0, 26c t=651-675)
 A_LEAD_BRAKE_ON = 0.5    # need past the powertrain: the brakes come in now, while it is still small
 A_LEAD_CMF_MAX = 1.2     # the following gap is kept at most this hard; more is lead_decel's (LEAD_S0) call
+LEAD_CMF_EST_T = 2.0     # s a lead slows before its following gap is braked for (lifted for until then), as the driver
+                         # does: braking it at once, a lead easing -0.5 for 2 s got -1.1..-1.4 for 1.5 s (26c t=357)
+A_LEAD_HARD = -1.0       # m/s^2 filtered: a lead braking this hard is braked for at once
 A_LEAD_GO = 0.2          # m/s^2 filtered: the lead is speeding up
 J_BRAKE_RELEASE_GO = 4.0  # brake release once the lead speeds up or leaves
 LEAVE_DY = 1.6           # m from our path at the lead: out of our lane
@@ -406,6 +409,7 @@ class LongAssist:
     self.lead_t_brake = LEAD_BRAKE_T
     self.lead_leaving = False
     self.lead_slowing = False
+    self.lead_slowing_t = 0.
     self.pull_shift = 0.
     self.follow_hold = False
     self.map_clear()
@@ -664,6 +668,7 @@ class LongAssist:
     t_brake = self.lead_t_brake
     # hysteresis: the camera radar's aLeadK wanders +-0.3 behind a steady lead, which toggled the coast on and off
     self.lead_slowing = self.lp_d is not None and self.lp_a < (A_LEAD_SLOWING_OFF if self.lead_slowing else A_LEAD_SLOWING)
+    self.lead_slowing_t = self.lead_slowing_t + DT_MDL if self.lead_slowing else 0.
     for ld in leads:
       if self.lead_leaving and ttc > TTC_SAFETY:
         continue
@@ -681,7 +686,8 @@ class LongAssist:
     if a_req > STOP_ONSET:
       a_lead = max(-a_req, A_MIN)
     if a_cmf > COAST_ON:
-      a_cmf = -min(a_cmf, A_LEAD_CMF_MAX) if a_cmf > A_LEAD_BRAKE_ON else -min(a_cmf, A_COAST)
+      established = self.lead_slowing_t >= LEAD_CMF_EST_T or self.lp_a < A_LEAD_HARD
+      a_cmf = -min(a_cmf, A_LEAD_CMF_MAX) if a_cmf > A_LEAD_BRAKE_ON and established else -min(a_cmf, A_COAST)
       a_lead = a_cmf if a_lead is None else min(a_lead, a_cmf)
     self.lead_frames = self.lead_frames + 1 if a_lead is not None else 0
     if self.lead_frames < LEAD_MIN_FRAMES:
@@ -818,8 +824,12 @@ class LongAssist:
     self.stop_dist = -1. if s_stop is None else s_stop
     self.stop_target_miss = 0 if s_stop is not None else self.stop_target_miss + 1
     a_stop = None
+    stop_emerg = False
     if s_stop is not None:
-      a_req = stop_decel(s_stop, v_ego, CS.aEgo, tau)
+      # the wet margin brakes earlier; once braking it is not added again (it made a late stop end at -3.0 vs dry -2.4)
+      a_req = stop_decel(s_stop, v_ego, CS.aEgo, tau - WET_TAU_MARGIN if self.wet and self.stop_latched else tau)
+      # nor is it braked at once for: only for what the car needs (8 m/s wet stepped to -3.3 at a need of 2.5, 2.14 dry)
+      stop_emerg = (stop_decel(s_stop, v_ego, CS.aEgo, tau - WET_TAU_MARGIN) if self.wet else a_req) >= A_STOP_EMERG
       if v_ego < STOP_LOW_V:
         a_req = min(a_req, A_STOP_LOW_V)
       if map_target and self.map_only:
@@ -854,10 +864,11 @@ class LongAssist:
     requests = {k: a for k, a in requests.items() if a is not None}
     brake_state = min(requests, key=requests.get) if requests else None
     a_brake = max(requests[brake_state], A_MIN) if requests else None
-    emergency = a_brake is not None and -requests[brake_state] >= A_STOP_EMERG and (ttc < TTC_EMERG or brake_state == State.stop)
+    emergency = a_brake is not None and -requests[brake_state] >= A_STOP_EMERG and (ttc < TTC_EMERG or (brake_state == State.stop and stop_emerg))
     if a_brake is not None and not emergency:
       prev = self.a_brake if self.a_brake is not None else min(CS.aEgo, 0.)
-      j_on = float(np.clip(-a_brake / STOP_RAMP_T, J_STOP_ON, J_STOP_ON_MAX)) * (WET_JERK if self.wet else 1.)
+      # wet softens the gentle onsets only: a big need found late ramping in 30% slower ended harder (8 m/s: -2.65 vs -2.52)
+      j_on = float(np.clip(-a_brake / STOP_RAMP_T, J_STOP_ON * (WET_JERK if self.wet else 1.), J_STOP_ON_MAX))
       a_brake = max(a_brake, prev - j_on * DT_MDL)
     if self.a_brake is not None and not released_at_rest:
       going = lead is None or self.lead_leaving or self.lp_a > A_LEAD_GO or self.lead_t_brake < LEAD_BRAKE_T

@@ -693,6 +693,22 @@ class TestClosedLoopFollow:
         assert a_t.min() >= -2.3 and a.min() >= -2.3, (v0, wet, a_t.min())
         assert gap.min() > 10.
 
+  def test_lead_easing_off_is_the_mpcs(self):
+    # 26c t=357: a lead easing -0.5 for 2 s, 17 m ahead at 12 m/s (inside the following gap, closing 0.8 m/s). LA's own
+    # brake lifts only (the comfort gap is braked for once the slowdown lasts LEAD_CMF_EST_T); it asked -1.1..-1.4 for
+    # 1.5 s there while the MPC asked -0.4..-0.6
+    for v0, gap0, v_l0 in ((12., 17., 11.2), (16., 23., 15.2)):
+      for wet in (False, True):
+        la = full(wet)
+        brk = []
+        apply = la.apply
+        def rec(a, ss, la=la, brk=brk, apply=apply):
+          brk.append(la.a_brake if la.a_brake is not None else 0.)
+          return apply(a, ss)
+        la.apply = rec
+        follow(la, v0, gap0, v_l0, lambda t, s: ((-0.5 if 1. < t < 3. else 0.), 0., True), 10.)
+        assert min(brk) >= -0.6, (v0, wet, min(brk))
+
   def test_stopped_lead_pulls_away_we_go(self):
     # 28f t=554.6 / 629.8: stopped 4-7 m behind a car that pulls away. No brake held once it moves, rolling within the
     # plant's 0.8 s + the stand-in model's own go, never closing in; the MPC sees the lead pulled further on with its
@@ -1062,6 +1078,24 @@ class TestIntersections:
           assert stop.size, (v0, seen, wet)
           k = stop[0]
           assert 0.5 <= d[k] <= 2.5 and v[k:].max() < 0.05, (v0, seen, wet, d[k])
+
+  def test_unmapped_stop_sign_wet_no_harsher(self):
+    # the same signs unmapped, seen 30-60 m out: stopped short of the line, wet no harder than dry (the wet margin added
+    # to a late stop's need stepped it to -3.3, peak -3.0 vs dry -2.5)
+    for v0 in (5., 8., 10.):
+      for seen in (30., 60.):
+        peaks = []
+        for wet in (False, True):
+          log_ = drive_to_line(full(wet), v0, 160., Kind.stop, Cert.sure, model_stops_at_line(seen), seconds=40., use_map=False,
+                                v_cruise=v0)
+          v, d, a = log_[:, 0], log_[:, 1], log_[:, 2]
+          stop = np.flatnonzero(v < 0.05)
+          assert stop.size, (v0, seen, wet)
+          k = stop[0]
+          assert 0.5 <= d[k] <= 2.5 and v[k:].max() < 0.05, (v0, seen, wet, d[k])
+          peaks.append(a[:k].min())
+        # gentle (under the driver's -1.0..-1.25 finish) wet stops may start earlier and end a little firmer
+        assert peaks[1] >= min(peaks[0], -1.25) - 0.05, (v0, seen, peaks)
 
   def test_red_light_plan_without_stop_point(self):
     # Fairy Tale v1.1 at a mapped red: the stop shown from 110 m, then 60-22 m a firm decel with no stop point inside 10 s
