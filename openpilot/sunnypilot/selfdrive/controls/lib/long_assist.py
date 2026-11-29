@@ -32,10 +32,10 @@ class Mode(IntEnum):
 
 A_MIN = -3.5             # ACCEL_MIN, panda clamp
 TAU = 0.7                # s, actuator 0.5 + model/CAN latency 0.2, brakes already on
-TAU_ONSET = 1.1          # s from coasting: brakes in ~1.1 s after a -0.3..-1 request, 0.4-0.6 s after -2.4..-3.5 (18 onsets
-                         # 2026-11-08/09); the engaging request (BRAKE_ENGAGE_V) sits between
-TAU_ONSET_BP = [10., 15.]
-TAU_ONSET_V = [TAU_ONSET, 1.9]  # 59 engaging requests 2026-11-14..18: at 14-20 m/s the brakes came in a median 1.9 s later
+# s from coasting to decel past the powertrain once the engaging request (BRAKE_ENGAGE_V) is asked: 217 onsets in 15 drives
+# 2026-11-09..29 (G0/G1/G2), median 0.6-0.8 s at 12-22 m/s, 0.8-1.0 at 9-12 and 22+. The 1.9 s once measured at 14-20 m/s
+# was a -1.5 engaging request sitting below this car's level there (~1.8) until ENGAGE_WAIT's escalation reached it
+TAU_ONSET = 0.9
 
 # Brake actuation (19 routes 2026-11-07..09). The SCC only uses the friction brakes once asked for more than
 # BRAKE_ENGAGE_V; below that the powertrain alone slows us, however long it is asked. Steady requests at 9-20 m/s:
@@ -45,12 +45,18 @@ TAU_ONSET_V = [TAU_ONSET, 1.9]  # 59 engaging requests 2026-11-14..18: at 14-20 
 # is the late-hard-then-crawl stop. Requests below (and the planner's target, see LongAssist.actuate) are physical
 # decelerations: a need past the powertrain asks firmly enough to bring the brakes in, then follows the need.
 A_COAST = 0.3            # m/s^2 the powertrain delivers without the brakes
-BRAKE_ENGAGE_BP = [3., 8., 12.]
-BRAKE_ENGAGE_V = [0.8, 1.2, 1.5]
+# the request that brings the friction brakes in. 2026-11-09..29 onsets (onsets.py): delay after the command first reached
+# -1.5 / -1.8 / -2.0 was 2.4 / 0.6 / 0.6 s at 12-15 m/s, 2.0 / 0.7 / 0.8 at 15-18, 2.4 / 0.8 / 0.7 at 18-22, 1.8 / 1.0 / 0.8 at
+# 22+, 2.2 / 1.0 / - at 9-12, and -1.5 held 3-8 s never brought them in 40+ times at 9-35 m/s (2bf t=1240: -1.1..-2.1 for
+# 3 s got -0.3..-0.8, -2.5 got -1.8 in 0.5 s). Below 9 m/s (few onsets) as measured 2026-11-09: -0.8 at 3, -1.2 at 8
+BRAKE_ENGAGE_BP = [3., 8., 11., 22.]
+BRAKE_ENGAGE_V = [0.8, 1.2, 1.8, 2.0]
 A_ENGAGE = 0.6           # need of our own brake (stop, lead, curve) that brings the brakes in
+A_ENGAGE_CURVE = 0.9     # a curve's need (an early, gentle decel) stays on the powertrain (p90 0.66-0.71, max 0.87) until it passes this;
+                         # at A_ENGAGE the engaging request bit at -1.8..-2.0 for a need of 0.7
 A_ENGAGE_ANY = 1.0       # any planner need: below it the MPC's following stays on the powertrain. Closed loop on the
                          # measured plant, bringing them in at 0.6 for the MPC turned steady following into a +-1.4 cycle
-ENGAGE_SEEN = 0.6        # m/s^2 of decel past the powertrain: the brakes are on
+ENGAGE_SEEN = 0.9        # m/s^2 of decel that only the brakes give: powertrain alone (asked -0.5..-1.5) reached p90 0.66-0.71, max 0.87
 ENGAGE_WAIT = 1.0        # s at the engage request without them coming in before asking a little more
 J_ENGAGE = 3.0           # m/s^3 ramp of the extra request; the car's own response lags ~1 s
 J_ENGAGE_OFF = 2.0
@@ -102,7 +108,7 @@ J_STOP_ON = 1.5          # m/s^3 onset ramp
 STOP_RAMP_T = 0.8        # s, a bigger need found late ramps in this fast, up to J_STOP_ON_MAX: at J_STOP_ON a stopped car
 J_STOP_ON_MAX = 2.5      # found at 78 m from 14.6 m/s (1.7 needed) escalated to -3.1 on the measured plant
 V_STOP_FIN = 2.0         # m/s, below this, near the target, the profile never asks less than A_STOP_FIN
-A_STOP_FIN = 0.8
+A_STOP_FIN = 1.0          # the driver finishes at -1.0..-1.25 (44 manual stops above)
 S_STOP_FIN = 3.0         # m short of the target where the firm finish and hold start; farther back the stock
                          # planner's creep closes in first (238 t=1165: a stop 11 m back made the driver gas up)
 V_HOLD = 0.5             # m/s, a latched stop asserts shouldStop below this and holds it at standstill
@@ -120,6 +126,7 @@ LEAD_T = np.arange(0.25, 15.01, 0.25)
 LEAD_LOW_V = 3.0         # m/s, creeping up behind a car is ended gently, not at A_MIN
 LEAD_LOW_V_MAX = 1.5
 TTC_SAFETY = 2.0         # s, the only brake kept during a turn
+TTC_EMERG = 5.0          # s, a lead this close in time asking A_STOP_EMERG+ is braked at once
 CUTOUT_BLOCK_FRAMES = int(1.5 / DT_MDL)
 LEAD_MIN_FRAMES = 3      # replay: 1-2 frame lead-accel spikes became 0.2-0.5 s brake taps
 LEAD_JUMP = 15.          # m, a lead stop this much nearer than the recent median (a cut-in) is taken at once
@@ -148,24 +155,50 @@ LEAVE_DY_MOVING = 0.9    # m, and moving out at LEAVE_RATE
 LEAVE_RATE = 0.35        # m/s
 # the lead MPC keeps STOP_DISTANCE 6 m at rest and paced 17 engaged launches at 0-0.25 m/s^2 while the lead pulled away
 # from 4-5 m (the driver went at once): pulling away at low speed it sees the lead PULL_SHIFT further on
+# 28f t=554.6 (real lead MPC on the measured plant, launch_sim.py): from rest behind a car pulling away at 4-5 m the MPC
+# ramped 0.14 -> 0.83 over 1.3 s and paced the launch (we rolled 1.4 s after the lead passed 1 m/s; the driver: 0.4-1.05 s).
+# Handing it the lead's accel (TAU_LEAD_LAUNCH) reached 0.5 ~0.2 s sooner; a 3-4 m shift added ~0.05 s but made stop-and-go
+# crawls close in and brake to a near stop (D7)
 PULL_SHIFT = 2.0
 PULL_SHIFT_BP = [4., 8.]
 PULL_SHIFT_RATE = 2.0    # m/s
 PULL_SHIFT_DECAY = 0.5   # m/s, handed back slowly: the MPC sees the lead come no closer than it really does
 TAU_LEAD_GO = 0.3        # aLeadTau handed to the MPC for a lead that keeps speeding up (radard: 1.5 below 0.5 m/s^2)
+TAU_LEAD_LAUNCH = 0.05   # ... and for one pulling away while we launch behind it (its accel read > 0)
 
 # curves
-A_LAT_BP = [0., 8., 15., 25., 35.]
-A_LAT_V = [3.0, 2.8, 2.5, 2.4, 2.4]  # replay: 1.5-1.8 at 25-32 m/s braked for highway curves driven fine
-CURVE_ONSET = 0.5
+# Lateral accel the driver takes at the apex, 591 curve/turn/roundabout events in 81 drives (manual, v_apex m/s, p50 / p90, rain
+# 2026-11; dry alike): roundabouts 3-8 2.9 / 3.5, 8-12 3.5 / 4.3 (no blinker, so LA sees them as curves); curves 8-12 1.5 / 2.2,
+# 12-16 1.4 / 2.0, 16-20 1.5 / 2.2 (max 3.1), 20-25 1.6 / 3.7, 25-40 1.3 / 2.3. Under 12 m/s the table sits at the roundabouts'
+# p50-p75, above that near the curves' p95 (3.5-4.0 was taken at 17-18 m/s on one road where 2.5 braked to 14 m/s)
+A_LAT_BP = [0., 6., 10., 14., 18., 25., 35.]
+A_LAT_V = [3.0, 3.2, 3.4, 2.9, 2.6, 2.4, 2.4]
+CURVE_ONSET = 0.3        # the powertrain's own slowing (A_COAST) already delivers this: lift off early, gently
 A_CURVE_MAX_BP = [20., 30.]
-A_CURVE_MAX_V = [2.0, 1.0]           # highway curvature from the plan is noisy: never brake hard on it
-A_CURVE_DECEL = 1.2
+A_CURVE_MAX_V = [1.4, 0.9]           # driver's peak decel into a curve: p50 0.6-1.2, p90 1.4-2.7; the plan's curvature is noisy
+A_CURVE_DECEL = 0.9      # backward pass of the speed allowed ahead (the driver's mean decel into curves is 0.3-0.7)
 CURVE_V_MIN = 3.0        # plan points slower than this give unreliable curvature
-CURVE_RANGE = 120.
+CURVE_RANGE = 260.       # plan runs ~10 s (2bf t=886: an R=85 bend showed 140-190 m out, beyond the old 120 m)
+# the plan under-predicts distant curvature (|yaw rate*v| at tau vs driven tau later, where driven > 1.0: Fairy Tale 0.95 / 0.87 /
+# 0.71 at 3 / 4 / 6 s, small model 0.87 / 0.79 / 0.53) and its far false alarms grow (pred > 1.5 but driven < 1.0: 11 / 16 / 24 %),
+# so far points are scaled up and the decel they may ask is small
+CURVE_FAR_BP = [0., 3., 4., 6.]
+CURVE_FAR_K = [1.0, 1.05, 1.15, 1.4]
+A_CURVE_FAR_BP = [4., 6.]            # s of plan time: full decel up to 4 s, A_CURVE_FAR from 6 s
+A_CURVE_FAR = 0.9
+# straight-road curve requests (next 10 s never over 1.0 m/s^2 driven): 0.13 s per 100 min before, 0.64 with the far scaling and the
+# 0.3 onset, mostly the plan dipping to 3-6 m/s for a junction while its yaw rate reads a tight turn and the blinker is on: at that
+# planned speed the model is slowing for it itself, so those points ask nothing. (Without the blinker condition roundabouts lost
+# their early request. A 0.3 s persistence also cut the false alarms but delayed the gentle request enough for the need to grow
+# into the engaging request on the closed-loop bends.)
+PLAN_SLOW = 0.75
+PLAN_AY_MIN = 1.3        # ... or the bend is gentle at the speed it is planned at (|yaw rate * v|): the plan slows for a stop or turn
 
-# map: mapd curve targets cap gently (the vision path takes over within its range); hazards prime
-A_MAP_CURVE_MAX = 1.0
+# map: mapd curve targets only reach past the plan's own range (inside it the plan decides) and cap gently. 2bf: 6 of 8 map-only
+# curve brakes were on straight roads (map 5-15 m/s where the plan allowed 30-110, ay < 0.3 driven), 9 more on the small model
+A_MAP_CURVE_MAX = 0.4   # about the powertrain's own slowing: a false target costs ~3 m/s, released when the plan's range reaches it
+MAP_PLAN_T = 6.   # s of plan time taken as its reliable range
+MAP_MARGIN = 20.  # m past it before a map point counts
 HAZARD_MATCH = 25.       # m, a model stop this close to a mapped stop line is that line: trusted at once
 PRIME_V = 5.             # m/s, above this no lift toward a mapped stop/signal
 PRIME_RANGE = 150.       # m, priming only this close (the map reports stops from HAZARD_RANGE for an early decel)
@@ -192,7 +225,10 @@ SIGNAL_EXTRAP = 40.      # m
 SIGNAL_DA = -0.5
 SIGNAL_DA_FRAMES = 3
 SIGNAL_GO_FRAMES = int(0.5 / DT_MDL)
-DILEMMA_MAP = 2.5        # a signal stop needing more than this when the model first shows it: a late yellow, the model's call
+# a signal stop needing more than this when the model first shows it: a late yellow, the model's call (D1's 3.0). At 2.5
+# with the old 2.2 s onset, reds the model showed 100-108 m out at 17.7-20 m/s read as yellows (2bf t=1302, 1786: needs 2.3 /
+# 2.0 with the measured onset; the driver then braked -3.2..-4.1)
+DILEMMA_MAP = 3.0
 S_SERVED = 6.            # m, at rest this close to a stop sign's line: the stop is made
 S_HOLD = 5.              # m, a stop target farther than this does not hold us (a lead moved on short of a stop line)
 PATH_TOL = 8.            # m, the model's path passes this far from a mapped line (we turn off before it): not ours
@@ -265,7 +301,11 @@ def plan_stop_distance(t: np.ndarray, x: np.ndarray, v: np.ndarray) -> float | N
     k = below[0]
     if k == 0:
       return 0.
-    return float(np.interp(V_STOP, [v[k], v[k - 1]], [x[k], x[k - 1]]))
+    # where it stops, not where it slows through V_STOP (V_STOP^2/2a short: 0.6 m on a gentle 0.2 stop, which pulled a
+    # slow stop-sign target in as the speed fell): on from the first point below at the decel that got there, at least
+    # 0.2 so a plan hovering at V_STOP adds <= 0.6 m
+    a = max((v[k - 1] - v[k]) / (t[k] - t[k - 1]), 0.2)
+    return float(x[k] + v[k] ** 2 / (2 * a))
   # plan still tapering at the horizon: extrapolate at its end decel
   if v[-1] < 2.0:
     a_end = (v[-1] - v[-4]) / (t[-1] - t[-4])
@@ -458,7 +498,8 @@ class LongAssist:
     if not self.map_commit or d_line < -MAP_LINE_BUF:
       return None
     self.map_only = not agree
-    return d_model - STOP_BUF if agree else d_line - MAP_LINE_BUF
+    # the nearer of the two: Fairy Tale v1.1 plans reds up to ~35% beyond the line (2bf t=1241: 131 m for a line at 95 m)
+    return min(d_model - STOP_BUF, d_line - MAP_LINE_BUF) if agree else d_line - MAP_LINE_BUF
 
   def lead_predict(self, lead_one, model, x: np.ndarray, y: np.ndarray) -> None:
     """Track the lead (camera radar point, else the model's): filtered accel and jerk, how long its braking lasts, and
@@ -504,7 +545,9 @@ class LongAssist:
     if self.mode < Mode.full or self.state == State.off or not lead.present or self.lp_d is None:
       return radarstate
     tau = lead.aLeadTau
-    if self.lp_a > A_LEAD_GO and lead.aLeadK > 0.:
+    if self.pull_shift > 0. and lead.aLeadK > 0.:
+      tau = min(tau, TAU_LEAD_LAUNCH)
+    elif self.lp_a > A_LEAD_GO and lead.aLeadK > 0.:
       tau = min(tau, TAU_LEAD_GO)
     elif self.lead_t_brake < LEAD_BRAKE_T and lead.aLeadK < 0.:
       tau = max(tau, 2. / self.lead_t_brake ** 2)
@@ -546,7 +589,8 @@ class LongAssist:
       self.brakes_on = True  # slow, the brakes answer at once (2-5 m/s: -1.12 -> -1.06); below 2 m/s ~0.6x
       extra = need - need / float(np.interp(v_ego, CRAWL_DELIVERY_BP, CRAWL_DELIVERY_V))
     elif not self.brakes_on and (need > A_ENGAGE_ANY or (self.a_brake is not None and a_target >= self.a_brake - 1e-3 and
-                                                          need > (A_ENGAGE_WET if self.wet else A_ENGAGE))):
+                                                          need > (A_ENGAGE_WET if self.wet else A_ENGAGE) and
+                                                          (self.state != State.curve or need > A_ENGAGE_CURVE * (0.8 if self.wet else 1.)))):
       self.engage_t += DT_MDL
       level = float(np.interp(v_ego, BRAKE_ENGAGE_BP, BRAKE_ENGAGE_V)) + min(0.4 * max(self.engage_t - ENGAGE_WAIT, 0.), 0.5)
       extra = min(need - level, 0.)
@@ -605,7 +649,7 @@ class LongAssist:
         ttc = d / (v_ego - v_l)
     # from coasting the brakes come in TAU_ONSET after they are first asked for: time already spent asking counts (a
     # constant TAU_ONSET kept the need escalating while they engaged, then they came in at that need)
-    onset = max(float(np.interp(v_ego, TAU_ONSET_BP, TAU_ONSET_V)) - self.engage_t, TAU)
+    onset = max(TAU_ONSET - self.engage_t, TAU)
     tau = (TAU if self.brakes_on or CS.aEgo < -ENGAGE_SEEN else onset) + (WET_TAU_MARGIN if self.wet else 0.)
     # every lead hypothesis (camera radar point, model lead) is a possible obstacle: the most demanding one
     # brakes. Closest-wins picked a vision lead at 58 m doing 13 m/s over a stopped radar car at 79 m.
@@ -732,17 +776,25 @@ class LongAssist:
     self.v_curve = float(v_cruise)
     if valid.any():
       a_lat = np.interp(v[valid], A_LAT_BP, A_LAT_V)
-      v_c = np.sqrt(a_lat / np.maximum(kappa[valid], 1e-4))
+      v_c = np.sqrt(a_lat / np.maximum(kappa[valid] * np.interp(t[valid], CURVE_FAR_BP, CURVE_FAR_K), 1e-4))
       reach = np.maximum(x[valid] - v_ego * TAU, 0.)
       self.v_curve = float(min(self.v_curve, np.min(np.sqrt(v_c ** 2 + 2 * A_CURVE_DECEL * reach))))
-      # at least 1 s to shed speed, so being slightly fast mid-curve is not a hard brake
-      a_req = float(np.max((v_ego ** 2 - np.minimum(v_c, v_ego) ** 2) / (2 * np.maximum(reach + v_ego, 0.1))))
+      # at least 1 s to shed speed, so being slightly fast mid-curve is not a hard brake; far points ask little
+      a_pt = (v_ego ** 2 - np.minimum(v_c, v_ego) ** 2) / (2 * np.maximum(reach + v_ego, 0.1))
+      blinker = CS.leftBlinker or CS.rightBlinker
+      a_pt = np.where((v[valid] <= v_c) & (v[valid] < PLAN_SLOW * v_ego) & (blinker | (np.abs(yaw_rate[valid]) * v[valid] < PLAN_AY_MIN)),
+                      0., a_pt)
+      a_max = float(np.interp(v_ego, A_CURVE_MAX_BP, A_CURVE_MAX_V))
+      a_req = float(np.max(np.minimum(a_pt, np.interp(t[valid], A_CURVE_FAR_BP, [a_max, min(a_max, A_CURVE_FAR)]))))
       if a_req > CURVE_ONSET:
-        a_curve = -min(a_req, float(np.interp(v_ego, A_CURVE_MAX_BP, A_CURVE_MAX_V)))
-    if map_ahead.curve_dist.size:
-      reach = np.maximum(map_ahead.curve_dist - v_ego * TAU, 0.)
-      self.v_curve = float(min(self.v_curve, np.min(np.sqrt(map_ahead.curve_v ** 2 + 2 * A_CURVE_DECEL * reach))))
-      a_req = float(np.max((v_ego ** 2 - np.minimum(map_ahead.curve_v, v_ego) ** 2) / (2 * (reach + v_ego))))
+        a_curve = -a_req
+    plan_reach = float(np.interp(MAP_PLAN_T, t, x)) + MAP_MARGIN
+    beyond = map_ahead.curve_dist > plan_reach
+    if beyond.any():
+      reach = np.maximum(map_ahead.curve_dist[beyond] - v_ego * TAU, 0.)
+      v_m = map_ahead.curve_v[beyond]
+      self.v_curve = float(min(self.v_curve, np.min(np.sqrt(v_m ** 2 + 2 * A_CURVE_DECEL * reach))))
+      a_req = float(np.max((v_ego ** 2 - np.minimum(v_m, v_ego) ** 2) / (2 * (reach + v_ego))))
       if a_req > CURVE_ONSET:
         a_curve = min(a_curve if a_curve is not None else 0., -min(a_req, A_MAP_CURVE_MAX))
     lane_change = model.meta.laneChangeState != LaneChangeState.off
@@ -771,8 +823,12 @@ class LongAssist:
       if v_ego < STOP_LOW_V:
         a_req = min(a_req, A_STOP_LOW_V)
       if map_target and self.map_only:
-        a_req = min(a_req, A_MAP_STOP_MAX)
-      near = v_ego < V_STOP_FIN and s_stop < v_ego ** 2 / (2 * A_STOP_FIN) + S_STOP_FIN
+        # a red committed with the model (whose later plan may only slow, not stop inside 10 s: 2bf t=1240) is braked
+        # as hard as committing allowed
+        a_req = min(a_req, A_MAP_STOP_MAX if self.map_kind == Kind.stop else DILEMMA_MAP)
+      # the firm finish starts where it stops at the target; S_STOP_FIN short of there stopped a slow (8 m/s) stop
+      # sign 4.3 m back and a wet one latched at its lower onset 1 m back
+      near = v_ego < V_STOP_FIN and s_stop < v_ego ** 2 / (2 * A_STOP_FIN) + v_ego * (TAU if self.brakes_on else TAU_ONSET)
       on_v = (A_MAP_STOP_ON_V_WET if self.wet else A_MAP_STOP_ON_V) if map_target else (A_STOP_ON_V_WET if self.wet else A_STOP_ON_V)
       onset = a_req >= np.interp(v_ego, A_STOP_ON_BP, on_v) or near
       self.stop_latched = self.stop_latched or (onset and v_ego > V_STOP)
@@ -789,7 +845,8 @@ class LongAssist:
     stop_state = State.lead if lead_stops and s_stop == min(lead_stops) - STOP_GAP else State.stop
 
     # --- brake: lowest request wins; onset ramps at J_STOP_ON from the current decel (2026-11-05: 1.2-1.6 m/s^2
-    # steps when a lead was found), except a need of A_STOP_EMERG or more; release is rate limited
+    # steps when a lead was found), except a need of A_STOP_EMERG or more for a stop or a lead under TTC_EMERG away (a
+    # braking lead farther off is a prediction: 293 t=340 stepped -1.2 -> -3.5 in 0.2 s); release is rate limited
     requests = {State.lead: a_lead, State.curve: a_curve} if not self.turning else {State.lead: a_lead} if ttc < TTC_SAFETY else {}
     # a mapped line still ahead on the approach we are on is stopped at even when the path bends into a turn there
     if a_stop is not None and (not self.turning or ttc < TTC_SAFETY or map_target):
@@ -797,7 +854,8 @@ class LongAssist:
     requests = {k: a for k, a in requests.items() if a is not None}
     brake_state = min(requests, key=requests.get) if requests else None
     a_brake = max(requests[brake_state], A_MIN) if requests else None
-    if a_brake is not None and -requests[brake_state] < A_STOP_EMERG:
+    emergency = a_brake is not None and -requests[brake_state] >= A_STOP_EMERG and (ttc < TTC_EMERG or brake_state == State.stop)
+    if a_brake is not None and not emergency:
       prev = self.a_brake if self.a_brake is not None else min(CS.aEgo, 0.)
       j_on = float(np.clip(-a_brake / STOP_RAMP_T, J_STOP_ON, J_STOP_ON_MAX)) * (WET_JERK if self.wet else 1.)
       a_brake = max(a_brake, prev - j_on * DT_MDL)
