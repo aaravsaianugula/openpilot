@@ -323,7 +323,16 @@ def serve_one(conn, models: dict, hello: dict) -> dict:
     models[oid] = Model(prepare(oid, size, name))
     (CACHE / ".git/lfs/last_model").write_text(json.dumps([oid, size, name]))
   model = models[oid]
-  model.reset()
+  # the GPU idles down to P8 (210 MHz) between drives, and a cold first frame misses the comma's deadline: clock it up now
+  # and keep it busy at the drive's pace until that frame comes (the state is reset before it)
+  for _ in range(20):
+    model.step()
+  warm = threading.Event()
+  def keep_warm():
+    while not warm.wait(0.03):
+      model.step()
+  warmer = threading.Thread(target=keep_warm, daemon=True)
+  warmer.start()
   link.send_hello(conn, {"ok": True, "nonce": nonce, "model": name, "dev": model.dev, "feed": model.feed, "output_slices": model.slices,
                          "output_numel": model.numel})
   log(f"serving {name} on {model.dev}")
@@ -334,6 +343,11 @@ def serve_one(conn, models: dict, hello: dict) -> dict:
       conn.settimeout(None)  # modeld may hold a finished handshake for minutes before its first frame; a new hello ends the wait
       try:
         link.recv_into(conn, frame[:4])
+        if warmer is not None:  # the first frame (or a new hello): stop warming, start this session's state from zero
+          warm.set()
+          warmer.join()
+          warmer = None
+          model.reset()
         if bytes(frame[:4]) == link.MAGIC:
           log("new session from the comma")
           return link.recv_msg(conn)
@@ -351,6 +365,9 @@ def serve_one(conn, models: dict, hello: dict) -> dict:
       if len(steps) % 6000 == 0:  # every 5 min of driving, so a live tail over ssh shows how it is going
         log(step_stats(name, steps))
   finally:
+    warm.set()
+    if warmer is not None:
+      warmer.join()
     if steps:
       log(step_stats(name, steps))
 

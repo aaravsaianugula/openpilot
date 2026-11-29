@@ -32,6 +32,7 @@ DEFAULT_MODEL = ("be5faaedf153f7f1d1303d2b74f20b1b784605aa", "Fairy Tale Model v
 FRAME = struct.Struct("<I")  # seq: client -> server, then each feed input at its layout() offset
 REPLY = struct.Struct("<I")  # seq: server -> client, followed by the float32 outputs
 FRAME_TIMEOUT = 0.1  # a late frame drops to the small model, like a chestnut fault
+FIRST_FRAME_TIMEOUT = 0.25  # the first frame of a session only: the laptop may still be ramping its GPU clocks
 LAG_MEAN = 0.045  # rolling-mean round trip above this warns the driver
 LAG_FRAME = 0.05  # this many frames in a row above it fall back
 LAG_FRAMES = 3
@@ -355,6 +356,7 @@ class LaptopModel:
     finally:
       s.run_model(output_buffers=s.outputs, **s.input_queues)
       self.standby = s.parser.parse_outputs(s.slice_outputs(s.outputs['outputs'].numpy()[0], s.output_slices))
+    self.sock.settimeout(FIRST_FRAME_TIMEOUT if self.seq == 1 else FRAME_TIMEOUT)
     recv_into(self.sock, memoryview(self.rx))
     seq, = REPLY.unpack(self.rx)
     model_output = np.empty(self.output_bytes // 4, dtype=np.float32)
