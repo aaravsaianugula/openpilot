@@ -70,9 +70,9 @@ def _bulk_descs(mps: int, ss: bool) -> list[bytes]:
 
 def ffs_descriptors() -> bytes:
   """FunctionFS v2 blob: full/high/super-speed descriptors and the MS OS 1.0 descriptors for WinUSB.
-  4.9 f_fs rules: OS bcdVersion 1, ext-compat Reserved1 0 (later kernels force 1), names and REG_SZ data as NUL-terminated ASCII."""
+  4.9 f_fs rules: OS bcdVersion 1, ext-compat Reserved1 1 (mainline 4.9 rejects 0; AGNOS forces 1), names and REG_SZ data as NUL-terminated ASCII."""
   speeds = [_bulk_descs(64, False), _bulk_descs(512, False), _bulk_descs(1024, True)]
-  compat = struct.pack("<BIHHBB", 0, 11 + 24, 1, 4, 1, 0) + struct.pack("<BB8s8s6s", 0, 0, b"WINUSB", b"", b"")
+  compat = struct.pack("<BIHHBB", 0, 11 + 24, 1, 4, 1, 0) + struct.pack("<BB8s8s6s", 0, 1, b"WINUSB", b"", b"")
   name, data = b"DeviceInterfaceGUID\0", WINUSB_GUID.encode() + b"\0"
   prop = struct.pack("<IIH", 14 + len(name) + len(data), 1, len(name)) + name + struct.pack("<I", len(data)) + data
   prop = struct.pack("<BIHHH", 0, 11 + len(prop), 1, 5, 1) + prop
@@ -303,14 +303,13 @@ class LaptopModel:
   chestnut = True  # modeld treats it as the big model: modelV2.big, and any failure falls back to the small model
 
   def __init__(self, small, sock: socket.socket, hello: dict):
-    from openpilot.selfdrive.modeld.constants import ModelConstants
     from openpilot.selfdrive.modeld.parse_model_outputs import Parser
     self.small, self.sock = small, sock
     self.vision_input_names = small.vision_input_names
     self.output_slices = {k: slice(*v) for k, v in hello["output_slices"].items()}
     self.output_bytes = hello["output_numel"] * 4
     self.parser = Parser()
-    self.prev_desire = np.zeros(ModelConstants.DESIRE_LEN, dtype=np.float32)
+    self.standby: dict[str, np.ndarray] | None = None  # the small model's output for the frame in flight
     self.seq = 0
     self.watchdog = Watchdog()
     offsets, size = layout(hello["feed"])
@@ -326,26 +325,36 @@ class LaptopModel:
     return self.watchdog.lagging
 
   def run(self, bufs, transforms, inputs, after_enqueue=None) -> dict[str, np.ndarray]:
+    # The comma's small model takes every frame too, exactly as ModelState.run would, while the laptop computes (its GPU
+    # would idle waiting): on any laptop failure modeld drives this same frame on self.standby, temporal state current.
     s = self.small
     for i, key in enumerate(self.vision_input_names):
       np.copyto(s.frames[i], np.frombuffer(bufs[key].data, dtype=np.uint8, count=s.frame_copy_size))
       s.npy['tfm'][i] = transforms[key]
+    inputs['desire_pulse'][0] = 0  # the model decides when an action completes: desire is a rising-edge pulse
+    desire = np.where(inputs['desire_pulse'] - s.prev_desire > .99, inputs['desire_pulse'], 0)
+    s.prev_desire[:] = inputs['desire_pulse']
+    s.npy['desire'][:] = desire
+    s.npy['traffic_convention'][:] = inputs['traffic_convention']
+    s.npy['action_t'][:] = inputs['action_t']
     s.input_device.copy_from(s.input_host)
-    self.slots['new_img'][...] = s.run_warp(**s.warp_inputs).numpy().reshape(self.slots['new_img'].shape)
-
-    # same desire pulse as ModelState.run: the model decides when an action completes
-    inputs['desire_pulse'][0] = 0
-    self.slots['desire'][...] = np.where(inputs['desire_pulse'] - self.prev_desire > .99, inputs['desire_pulse'], 0)
-    self.prev_desire[:] = inputs['desire_pulse']
+    s.input_queues['new_img'] = s.run_warp(**s.warp_inputs)  # one warp feeds both models
+    self.slots['new_img'][...] = s.input_queues['new_img'].numpy().reshape(self.slots['new_img'].shape)
+    self.slots['desire'][...] = desire
     self.slots['traffic_convention'][...] = inputs['traffic_convention']
     self.slots['action_t'][...] = inputs['action_t']
 
     self.seq += 1
+    self.standby = None
     t0 = time.perf_counter()
     FRAME.pack_into(self.tx, 0, self.seq)
-    self.sock.sendall(self.tx)
-    if after_enqueue is not None:
-      after_enqueue()
+    try:
+      self.sock.sendall(self.tx)
+      if after_enqueue is not None:
+        after_enqueue()
+    finally:
+      s.run_model(output_buffers=s.outputs, **s.input_queues)
+      self.standby = s.parser.parse_outputs(s.slice_outputs(s.outputs['outputs'].numpy()[0], s.output_slices))
     recv_into(self.sock, memoryview(self.rx))
     seq, = REPLY.unpack(self.rx)
     model_output = np.empty(self.output_bytes // 4, dtype=np.float32)
@@ -379,22 +388,3 @@ def connect() -> tuple[UsbConn, dict]:
   except BaseException:
     sock.close()
     raise
-
-
-def load(small, params):
-  """The laptop's model for this drive, or None to keep the small one."""
-  from openpilot.common.swaglog import cloudlog
-  params.put_bool("ChestnutLoading", True)
-  model = None
-  try:
-    sock, hello = connect()
-    try:
-      model = LaptopModel(small, sock, hello)
-    except BaseException:
-      sock.close()
-      raise
-    cloudlog.warning(f"laptop gpu: {hello['model']} on {hello['dev']}")
-  except Exception:
-    cloudlog.exception("laptop gpu unavailable, small model drives")
-  params.put_bool("ChestnutActive", model is not None)
-  return model

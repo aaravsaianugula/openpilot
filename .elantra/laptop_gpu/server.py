@@ -310,12 +310,14 @@ def serve_one(conn, models: dict, hello: dict) -> dict:
     ready = sorted(p["name"] for p in prepared().values())
     log(f"refused {name}: no ONNX")
     link.send_hello(conn, {"ok": False, "nonce": nonce, "error": f"{name} ships only as AMD binaries for a real chestnut; this laptop runs: {', '.join(ready)}"})
+    conn.settimeout(None)  # an earlier session's frame timeout must not end the wait for the next hello
     return link.recv_hello(conn)
   oid, size = found
   if oid not in prepared():
     log(f"refused {name}: not prepared yet, preparing")
     prepare_in_background(oid, size, name)
     link.send_hello(conn, {"ok": False, "nonce": nonce, "error": f"preparing {name} for this GPU, ready on a later drive"})
+    conn.settimeout(None)  # an earlier session's frame timeout must not end the wait for the next hello
     return link.recv_hello(conn)
   if oid not in models:
     models.clear()  # one model in GPU memory at a time: a 4 GB laptop GPU holds one

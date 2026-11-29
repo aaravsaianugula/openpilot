@@ -21,18 +21,29 @@ FEED = [["new_img", [1, 12, 128, 256], "uint8"], ["desire", [1, 8], "float32"],
 HELLO = {"ok": True, "model": "fake", "dev": "CUDA", "feed": FEED, "output_slices": {"meta": [0, 4]}, "output_numel": 16}
 
 
-class FakeSmall:  # the parts of the small ModelState the laptop client reuses: camera copy and warp
+class FakeSmall:  # the parts of the small ModelState the laptop client reuses: camera copy, inputs, warp, its own run as standby
   vision_input_names = ("img", "big_img")
   frame_copy_size = 64
 
   def __init__(self):
     self.frames = np.zeros((2, self.frame_copy_size), dtype=np.uint8)
-    self.npy = {"tfm": np.zeros((2, 3, 3), dtype=np.float32)}
+    self.npy = {"tfm": np.zeros((2, 3, 3), dtype=np.float32), "desire": np.zeros((1, 8), np.float32),
+                "traffic_convention": np.zeros((1, 2), np.float32), "action_t": np.zeros((1, 2), np.float32)}
+    self.prev_desire = np.zeros(8, np.float32)
     self.input_device = type("Buf", (), {"copy_from": lambda self, src: None})()
-    self.input_host, self.warp_inputs, self.warped = None, {}, np.arange(12 * 128 * 256, dtype=np.uint8).reshape(2, 6, 128, 256)
+    self.input_host, self.warp_inputs, self.input_queues = None, {}, {}
+    self.warped = np.arange(12 * 128 * 256, dtype=np.uint8).reshape(2, 6, 128, 256)
+    self.outputs, self.output_slices, self.runs = {"outputs": type("O", (), {"numpy": lambda _: np.zeros((1, 4), np.float32)})()}, {}, 0
+    self.parser = type("P", (), {"parse_outputs": staticmethod(lambda o: o)})()
 
   def run_warp(self):
     return type("T", (), {"numpy": lambda _: self.warped})()
+
+  def run_model(self, output_buffers, **_):
+    self.runs += 1
+
+  def slice_outputs(self, outputs, slices):
+    return {"small_runs": self.runs}
 
 
 def serve(sock, frames):
@@ -78,6 +89,7 @@ def main():
     raise AssertionError("a dead link must raise")
   except (ConnectionError, OSError):
     pass
+  assert model.standby == {"small_runs": 4}, "the comma's own model covers the frame the laptop dropped"
 
   bad = dict(HELLO, feed=[["new_img", [1, 12, 128, 128], "uint8"]] + FEED[1:])
   try:

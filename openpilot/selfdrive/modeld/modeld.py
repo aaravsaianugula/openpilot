@@ -300,15 +300,13 @@ def main(demo=False):
   small_model = ModelState(vipc_client_main.width, vipc_client_main.height, False) if model is None or CHESTNUT else None
   if model is None:
     model = small_model
-  if LAPTOP:
-    model = laptop.load(small_model, params) or model
   assert model is not None
   params.put_bool("ChestnutLoading", False)
 
   # Laptop GPU plugged in after startup: probe the link, connect off-thread, swap at a frame boundary.
   # Never re-promoted after a fallback: once the laptop (or a chestnut) has failed, the small model drives to the end of the drive.
   laptop_probe_ok = not CHESTNUT and small_model is not None
-  laptop_next_probe = time.monotonic() + 5.
+  laptop_next_probe = time.monotonic() + (0. if LAPTOP else 5.)  # linked at start: connect off-thread now, the small model drives meanwhile
   laptop_conn: list = []  # [(sock, hello)] or [None] from the connect thread
   laptop_thread: threading.Thread | None = None
   laptop_lagging = False
@@ -473,14 +471,15 @@ def main(demo=False):
       cloudlog.exception("big model failed, fall back to small")
       params.put_bool("ChestnutActive", False)
       assert small_model is not None
+      model_output = None
       if isinstance(model, laptop.LaptopModel):
         model.sock.close()
+        model_output = model.standby  # the small model ran this frame alongside the laptop: no frame lost, its state warm
       model = small_model
       laptop_probe_ok = False
       if chestnut_state is not None:
         chestnut_state.big = False
       run_count = 0
-      model_output = None
     mt2 = time.perf_counter()
     model_execution_time = mt2 - mt1
 

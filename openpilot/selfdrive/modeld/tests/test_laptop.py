@@ -39,15 +39,21 @@ class FakeBuf:
 
 
 class FakeSmall:
+  """The parts of ModelState the laptop client drives: camera copy, inputs, warp, and its own run as the standby."""
   vision_input_names = ["img"]
   frame_copy_size = 16
 
   def __init__(self):
     self.frames = [np.zeros(16, dtype=np.uint8)]
-    self.npy = {'tfm': [None]}
+    self.npy = {'tfm': [None], 'desire': np.zeros(8, np.float32), 'traffic_convention': np.zeros(2, np.float32),
+                'action_t': np.zeros(2, np.float32)}
+    self.prev_desire = np.zeros(8, np.float32)
     self.input_device = self
     self.input_host = None
-    self.warp_inputs = {}
+    self.warp_inputs, self.input_queues = {}, {}
+    self.outputs, self.output_slices = {'outputs': self}, {}
+    self.parser = type("P", (), {"parse_outputs": staticmethod(lambda o: o)})()
+    self.runs = 0
 
   def copy_from(self, _):
     pass
@@ -57,6 +63,12 @@ class FakeSmall:
 
   def numpy(self):
     return np.zeros(4, dtype=np.uint8)
+
+  def run_model(self, output_buffers, **_):
+    self.runs += 1
+
+  def slice_outputs(self, outputs, slices):
+    return {"small_run": self.runs}
 
 
 def make_model(server_fn):
@@ -72,7 +84,7 @@ def make_model(server_fn):
 
 
 def run(m):
-  inputs = {'desire_pulse': np.zeros(m.prev_desire.size, dtype=np.float32),
+  inputs = {'desire_pulse': np.zeros(8, dtype=np.float32),
             'traffic_convention': np.zeros(2, np.float32), 'action_t': np.zeros(2, np.float32)}
   return m.run({"img": FakeBuf()}, {"img": np.eye(3)}, inputs)
 
@@ -122,6 +134,21 @@ class TestLaptopModel:
     with pytest.raises(OSError):
       run(m)
 
+  def test_small_model_runs_every_frame_and_covers_a_failed_one(self):
+    m = make_model(serve(close_after=2))
+    run(m)
+    run(m)
+    assert m.standby == {"small_run": 2}  # the comma's own model kept up with every laptop frame
+    with pytest.raises(OSError):
+      run(m)
+    assert m.standby == {"small_run": 3}  # and has the failed frame's output ready for modeld
+
+  def test_timed_out_frame_has_the_small_model_output(self):
+    m = make_model(serve(delay=0.3))
+    with pytest.raises(TimeoutError):
+      run(m)
+    assert m.standby == {"small_run": 1}
+
   def test_bad_seq_raises(self):
     m = make_model(serve(seq_off=5))
     with pytest.raises(RuntimeError):
@@ -149,7 +176,7 @@ class TestUsbLink:
       assert (iface, bcd) == (0, 1) and windex in (4, 5) and off + dwlen <= len(blob)
       body = blob[off + 11:off + dwlen]
       if windex == 4:
-        assert blob[off + 9:off + 11] == b"\x01\x00" and body[1] == 0 and body[2:10] == b"WINUSB\0\0" and body[10:] == bytes(14)
+        assert blob[off + 9:off + 11] == b"\x01\x00" and body[1] == 1 and body[2:10] == b"WINUSB\0\0" and body[10:] == bytes(14)
       else:
         size, ptype, pnl = struct.unpack_from("<IIH", body)
         pdl, = struct.unpack_from("<I", body, 10 + pnl)

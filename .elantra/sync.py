@@ -125,13 +125,13 @@ OVERLAY_ADDED = [
     # in OVERLAY_MODIFIED below: registering this without the call site leaves a module
     # nothing imports, and registering the call site without this breaks the fetch outright.
     "openpilot/sunnypilot/models/elantra_catalog.py",
-    # The stock small driving model, pinned to comma's Cheddar (CH, openpilot b3ab22efe1) until
-    # sunnypilot ships it. An LFS pointer, so it is restored wholesale rather than patched; the
-    # blob is on sunnypilot's own LFS store. Drop this entry once upstream carries CH or newer,
-    # or every sync keeps pinning CH over it.
+    # The stock small driving model, pinned to comma's Crumbly Cheddar (openpilot c162fdcc02, newest
+    # small model 2026-11-28) until sunnypilot ships it. An LFS pointer, so it is restored wholesale rather
+    # than patched; the blob is on sunnypilot's own LFS store. Drop this entry once upstream carries it or
+    # newer, or every sync keeps pinning it over upstream's.
     "openpilot/selfdrive/modeld/models/driving_supercombo.onnx",
     # Its name (what sunnylink and the Models screen show) and the name+onnx hash its test checks.
-    # Drop together with the onnx entry, or the label says Cheddar over upstream's model.
+    # Drop together with the onnx entry, or the label says Crumbly Cheddar over upstream's model.
     "openpilot/sunnypilot/models/model_name.py",
     "openpilot/sunnypilot/models/tests/model_hash",
     # Long Assist (LongAssistMode param). Paired with its call sites in OVERLAY_MODIFIED below:

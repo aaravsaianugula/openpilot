@@ -7,7 +7,7 @@ import struct
 import sys
 import uuid
 
-PIPE_TRANSFER_TIMEOUT, SHORT_PACKET_TERMINATE = 0x03, 0x01
+SHORT_PACKET_TERMINATE, PIPE_TRANSFER_TIMEOUT, ALLOW_PARTIAL_READS, AUTO_FLUSH, RAW_IO = 0x01, 0x03, 0x05, 0x06, 0x07
 ERROR_SEM_TIMEOUT, ERROR_INSUFFICIENT_BUFFER = 121, 122
 
 
@@ -108,8 +108,11 @@ class UsbHost:
             self.pipe_out = p.PipeId
       if self.pipe_in is None or self.pipe_out is None:
         raise OSError("comma link has no bulk IN/OUT pair")
-      one = ctypes.c_ubyte(1)
-      self._ok(self.wu.WinUsb_SetPipePolicy(self.h, self.pipe_out, SHORT_PACKET_TERMINATE, 1, ctypes.byref(one)), "SetPipePolicy")
+      for pipe, policy, value in ((self.pipe_out, SHORT_PACKET_TERMINATE, 1),
+                                  # exact-size reads: keep the rest of a packet for the next read (WinUSB's defaults, set anyway)
+                                  (self.pipe_in, ALLOW_PARTIAL_READS, 1), (self.pipe_in, AUTO_FLUSH, 0), (self.pipe_in, RAW_IO, 0)):
+        v = ctypes.c_ubyte(value)
+        self._ok(self.wu.WinUsb_SetPipePolicy(self.h, pipe, policy, 1, ctypes.byref(v)), "SetPipePolicy")
       self._set_timeout(self.pipe_out, 2.)  # a comma that stops reading ends the session instead of hanging the server
       self.settimeout(None)
     except BaseException:
