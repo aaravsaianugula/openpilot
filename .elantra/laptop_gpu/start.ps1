@@ -40,9 +40,13 @@ function Set-Ac($sub, $name, $v) { if ($v -is [int] -or $v -is [long]) { powercf
 function Enter-Linked {
   if (-not (Test-Path $saved)) {  # a crash mid-link must not overwrite the originals with the linked values
     $g = [guid]::Empty; [void][LG.P]::PowerGetActualOverlayScheme([ref]$g)
-    @{ lid = Get-Ac SUB_BUTTONS LIDACTION; standby = Get-Ac SUB_SLEEP STANDBYIDLE; hibernate = Get-Ac SUB_SLEEP HIBERNATEIDLE; overlay = "$g" } | ConvertTo-Json | Set-Content $saved
+    @{ lid = Get-Ac SUB_BUTTONS LIDACTION; standby = Get-Ac SUB_SLEEP STANDBYIDLE; hibernate = Get-Ac SUB_SLEEP HIBERNATEIDLE; overlay = "$g"
+       boost = Get-Ac SUB_PROCESSOR PERFBOOSTMODE } | ConvertTo-Json | Set-Content $saved
   }
   Set-Ac SUB_BUTTONS LIDACTION 0; Set-Ac SUB_SLEEP STANDBYIDLE 0; Set-Ac SUB_SLEEP HIBERNATEIDLE 0
+  # CPU boost off: CPU boost + GPU + battery charging overdraw the supply and the EC throttles the whole CPU to ~400 MHz for
+  # seconds (PROCHOT), which starves the GPU (75-500 ms frames); the CPU only feeds the GPU, base clock is plenty
+  Set-Ac SUB_PROCESSOR PERFBOOSTMODE 0
   powercfg /setactive SCHEME_CURRENT
   [void][LG.P]::PowerSetActiveOverlayScheme([ref]$bestPerf)
   & $python $nvdrs apply
@@ -52,6 +56,7 @@ function Exit-Linked {
   if (Test-Path $saved) {
     $s = Get-Content $saved -Raw | ConvertFrom-Json
     Set-Ac SUB_BUTTONS LIDACTION $s.lid; Set-Ac SUB_SLEEP STANDBYIDLE $s.standby; Set-Ac SUB_SLEEP HIBERNATEIDLE $s.hibernate
+    Set-Ac SUB_PROCESSOR PERFBOOSTMODE $s.boost
     powercfg /setactive SCHEME_CURRENT
     $g = [guid]$s.overlay; [void][LG.P]::PowerSetActiveOverlayScheme([ref]$g)
     Remove-Item $saved

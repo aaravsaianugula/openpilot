@@ -14,6 +14,7 @@ comma shipped only as AMD binaries for the chestnut are refused, and the comma d
 """
 import argparse
 import base64
+import ctypes
 import json
 import math
 import pickle
@@ -217,11 +218,16 @@ class Model:
     self.turn = 0
 
   def step(self) -> np.ndarray:
+    t0 = time.perf_counter()
     for n, v in self.feeds.items():
       v.update_inplace(self.feed_views[n])
+    t1 = time.perf_counter()
     self.sess.run_with_iobinding(*self.runs[self.turn])
+    t2 = time.perf_counter()
     self.turn ^= 1
-    return self.out.numpy()
+    out = self.out.numpy()
+    self.split = (t1 - t0, t2 - t1, time.perf_counter() - t2)  # upload, run, download: which part a slow frame spent its time in
+    return out
 
 
 def random_feed(model: Model, rng) -> None:
@@ -337,7 +343,7 @@ def serve_one(conn, models: dict, hello: dict) -> dict:
                          "output_numel": model.numel})
   log(f"serving {name} on {model.dev}")
   frame = memoryview(model.host)
-  steps = []
+  steps, slow_logged, last = [], 0, time.perf_counter()
   try:
     while True:
       conn.settimeout(None)  # modeld may hold a finished handshake for minutes before its first frame; a new hello ends the wait
@@ -361,6 +367,11 @@ def serve_one(conn, models: dict, hello: dict) -> dict:
       t = time.perf_counter()
       out = model.step()
       steps.append(time.perf_counter() - t)
+      if steps[-1] > 0.04 and slow_logged < 30:
+        slow_logged += 1
+        log(f"slow frame {len(steps)}: {steps[-1] * 1e3:.1f} ms (upload/run/download {'/'.join(f'{x * 1e3:.1f}' for x in model.split)}), "
+            f"{(t - last) * 1e3:.0f} ms after the last frame, {gpu_clocks()}")
+      last = t
       conn.sendall(link.REPLY.pack(seq) + out.tobytes())
       if len(steps) % 6000 == 0:  # every 5 min of driving, so a live tail over ssh shows how it is going
         log(step_stats(name, steps))
@@ -370,6 +381,28 @@ def serve_one(conn, models: dict, hello: dict) -> dict:
       warmer.join()
     if steps:
       log(step_stats(name, steps))
+
+
+_nvml = None
+
+
+def gpu_clocks() -> str:
+  """SM clock and NVML clock-event reasons right now, for the slow-frame log."""
+  global _nvml
+  try:
+    if _nvml is None:
+      lib = ctypes.WinDLL("nvml.dll")  # the driver's, in System32
+      h = ctypes.c_void_p()
+      if lib.nvmlInit_v2() or lib.nvmlDeviceGetHandleByIndex_v2(0, ctypes.byref(h)):
+        raise OSError("nvml init failed")
+      _nvml = lib, h
+    lib, h = _nvml
+    clk, why = ctypes.c_uint(), ctypes.c_ulonglong()
+    lib.nvmlDeviceGetClockInfo(h, 1, ctypes.byref(clk))
+    lib.nvmlDeviceGetCurrentClocksThrottleReasons(h, ctypes.byref(why))
+    return f"SM {clk.value} MHz, reasons {why.value:#x}"
+  except (OSError, AttributeError) as e:
+    return f"no clocks: {e!r}"
 
 
 def log(msg: str) -> None:
