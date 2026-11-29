@@ -17,6 +17,7 @@ import queue
 import socket
 import struct
 import subprocess
+import sys
 import threading
 import time
 from collections import deque
@@ -111,6 +112,8 @@ class UsbConn:
     self._cv = threading.Condition()
     self._tx: queue.Queue = queue.Queue()
     self._open = True
+    self.rx_time = 0.  # when the latest bytes arrived: the laptop's round trip, however long modeld's own model ran meanwhile
+    sys.setswitchinterval(0.001)  # these threads must not wait 5 ms for the GIL behind modeld's main thread at every chunk
     threading.Thread(target=self._read, args=(ep_out,), daemon=True).start()
     threading.Thread(target=self._write, args=(ep_in,), daemon=True).start()
 
@@ -125,6 +128,7 @@ class UsbConn:
       while data := os.read(fd, CHUNK):
         with self._cv:
           self._rx += data
+          self.rx_time = time.perf_counter()
           self._cv.notify_all()
       raise ConnectionError("laptop link closed")
     except Exception as e:
@@ -135,8 +139,9 @@ class UsbConn:
   def _write(self, fd: int) -> None:
     try:
       while (data := self._tx.get()) is not None:
-        for i in range(0, len(data), CHUNK):
-          os.write(fd, data[i:i + CHUNK])
+        view = memoryview(data)
+        for i in range(0, len(view), CHUNK):
+          os.write(fd, view[i:i + CHUNK])
     except Exception as e:
       self._fail(e)
     finally:
@@ -361,7 +366,8 @@ class LaptopModel:
     seq, = REPLY.unpack(self.rx)
     model_output = np.empty(self.output_bytes // 4, dtype=np.float32)
     recv_into(self.sock, memoryview(model_output).cast('B'))
-    self.watchdog.frame(time.perf_counter() - t0)
+    done = time.perf_counter()
+    self.watchdog.frame((self.sock.rx_time if t0 < getattr(self.sock, "rx_time", 0.) < done else done) - t0)
     if seq != self.seq or not np.all(np.isfinite(model_output)):
       raise RuntimeError(f"laptop sent a bad frame (seq {seq} != {self.seq} or not finite)")
     outputs = self.parser.parse_outputs({k: model_output[np.newaxis, v] for k, v in self.output_slices.items()})

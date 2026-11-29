@@ -233,3 +233,26 @@ class TestUsbLink:
 def test_default_model_when_none_picked():
   assert laptop.selected_model(None) == laptop.selected_model({}) == laptop.DEFAULT_MODEL
   assert laptop.selected_model({"ref": "abc", "display_name": "Picked"}) == ("abc", "Picked")
+
+
+def test_slow_comma_model_does_not_count_as_laptop_lag():
+  """modeld's own model runs while the laptop computes: a fast laptop reply waiting behind it is not laptop lag."""
+  import os
+  conn, rd, wr = TestUsbLink.pipes()
+  hello = {"output_slices": {"x": [0, 2]}, "output_numel": 2, "feed": [
+    ["new_img", [4], "uint8"], ["desire", [8], "float32"], ["traffic_convention", [2], "float32"], ["action_t", [2], "float32"]]}
+  small = FakeSmall()
+  small.run_model = lambda output_buffers, **_: time.sleep(0.08)  # comma model slower than LAG_FRAME
+  m = LaptopModel(small, conn, hello)
+  m.parser.parse_outputs = lambda o: o
+  conn.settimeout(FRAME_TIMEOUT)
+  def laptop_side():
+    for n in range(1, 4):
+      got = 0
+      while got < len(m.tx):
+        got += len(os.read(rd, len(m.tx) - got))
+      os.write(wr, REPLY.pack(n) + np.ones(2, np.float32).tobytes())
+  threading.Thread(target=laptop_side, daemon=True).start()
+  for _ in range(3):
+    run(m)  # three frames, each 80 ms on the comma: must not trip the 3-in-a-row watchdog
+  assert m.watchdog.slow == 0
