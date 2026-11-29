@@ -14,6 +14,7 @@ from openpilot.system.ui.lib.application import gui_app
 from openpilot.common.hardware import HARDWARE, PC
 from openpilot.common.hardware.usb import cable_connected, get_usb_state, is_chestnut_usb_id
 from openpilot.selfdrive.modeld.helpers import chestnut_compiled
+from openpilot.selfdrive.modeld import laptop
 from openpilot.selfdrive.selfdrived.alertmanager import OFFROAD_ALERTS
 
 from openpilot.selfdrive.ui.sunnypilot.ui_state import UIStateSP, DeviceSP
@@ -227,14 +228,20 @@ class UIState(UIStateSP):
     if not self.started:
       self.chestnut_present = detected
       self.chestnut_state = (ChestnutState.FAILED if self.chestnut_alert else
-                             ChestnutState.READY if detected and (self.chestnut_compiled or self.chestnut_active) else
+                             ChestnutState.READY if detected and (self.chestnut_compiled or laptop.link_up()) else
                              ChestnutState.UNCOMPILED if detected else ChestnutState.DISCONNECTED)
       return
 
     model_seen = self.sm.recv_frame["modelV2"] > self.started_frame
     if not self.chestnut_present:
       self.chestnut_state = ChestnutState.DISCONNECTED
-    elif not self.chestnut_compiled and not self.chestnut_active:  # the laptop GPU runs the big model with no chestnut binary here
+    elif not self.chestnut_compiled and laptop.link_up():
+      # the laptop GPU (no chestnut binary here): modeld drives the small model until it swaps to the laptop, so small
+      # frames before the swap are not a failure; only its fallback (ChestnutActive False) is
+      big_now = model_seen and self.sm.alive["modelV2"] and self.sm["modelV2"].big
+      self.chestnut_state = (ChestnutState.FAILED if self.chestnut_active is False else
+                             ChestnutState.ACTIVE if self.chestnut_active and big_now else ChestnutState.LOADING)
+    elif not self.chestnut_compiled:
       self.chestnut_state = ChestnutState.UNCOMPILED
     elif self.chestnut_loading or not model_seen:
       self.chestnut_state = ChestnutState.LOADING
