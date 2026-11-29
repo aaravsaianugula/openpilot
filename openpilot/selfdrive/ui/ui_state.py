@@ -233,8 +233,8 @@ class UIState(UIStateSP):
       return
 
     model_seen = self.sm.recv_frame["modelV2"] > self.started_frame
-    if not self.chestnut_compiled and laptop.link_up():
-      # the laptop GPU (no chestnut binary here): modeld drives the small model until it swaps to the laptop, so small
+    if laptop.link_up():
+      # the laptop GPU (whatever chestnut binary is on disk): modeld drives the small model until it swaps to the laptop, so small
       # frames before the swap are not a failure; only its fallback (ChestnutActive False) is. The link may come up after
       # the onroad latch of chestnut_present (UI started mid-drive), so it counts whenever it is up.
       self.chestnut_present = True
