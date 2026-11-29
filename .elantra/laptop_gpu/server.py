@@ -46,7 +46,6 @@ HF_ONNX = {
 }
 SKIP = 4  # MODEL_RUN_FREQ / MODEL_CONTEXT_FREQ: the history keeps every 4th frame
 MAX_DIFF = 0.05  # |gpu - cpu| / (1 + |cpu|): fp16 rounding gives ~0.015, a broken backend was off by ~150
-SESSION_TIMEOUT = 10  # a comma that goes this long without a frame is gone
 # one graph launch per frame (4x faster, no jitter); NHWC convs with the bias fused in: 11% faster, same gate diff
 CUDA_EP = {"enable_cuda_graph": "1", "cudnn_conv_algo_search": "EXHAUSTIVE", "prefer_nhwc": "1", "fuse_conv_bias": "1"}
 TYPES = {"tensor(float)": "float32", "tensor(float16)": "float16", "tensor(uint8)": "uint8"}
@@ -332,7 +331,7 @@ def serve_one(conn, models: dict, hello: dict) -> dict:
   steps = []
   try:
     while True:
-      conn.settimeout(SESSION_TIMEOUT)
+      conn.settimeout(None)  # modeld may hold a finished handshake for minutes before its first frame; a new hello ends the wait
       try:
         link.recv_into(conn, frame[:4])
         if bytes(frame[:4]) == link.MAGIC:
@@ -341,7 +340,7 @@ def serve_one(conn, models: dict, hello: dict) -> dict:
         conn.settimeout(1.)  # the rest of a frame already started
         link.recv_into(conn, frame[4:])
       except TimeoutError:
-        log("no frames from the comma, waiting for its next hello")
+        log("a frame stopped midway, waiting for the comma's next hello")
         conn.settimeout(None)
         return link.recv_hello(conn)
       seq, = link.FRAME.unpack_from(model.host)
