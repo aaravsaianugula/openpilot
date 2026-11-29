@@ -8,8 +8,8 @@ from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.modeld.constants import ModelConstants
 from openpilot.sunnypilot.selfdrive.controls.lib.long_assist import (
   LongAssist, Mode, State, lead_decel, plan_stop_distance, stop_decel, A_MIN, A_MAP_CURVE_MAX, A_STOP_EMERG,
-  A_LAUNCH_BP, A_LAUNCH_START, A_LAUNCH_V, CORROBORATE_FRAMES, DILEMMA_FRAMES, J_STOP_ON, STOP_GAP, STOP_ONSET, TAU_ONSET, TAU_ONSET_BP, TAU_ONSET_V,
-  BRAKE_ENGAGE_BP, BRAKE_ENGAGE_V, J_ENGAGE, J_LIFT_DOWN, J_STOP_ON_MAX, LIFT_GAP_S0, T_FOLLOW_BP, T_FOLLOW_V, WET_ACCEL,
+  A_LAUNCH_BP, A_LAUNCH_START, A_LAUNCH_V, CORROBORATE_FRAMES, DILEMMA_FRAMES, J_STOP_ON, STOP_GAP, STOP_ONSET, TAU, TAU_ONSET, TAU_LEAD_LAUNCH,
+  A_LAT_BP, A_LAT_V, BRAKE_ENGAGE_BP, BRAKE_ENGAGE_V, J_ENGAGE, J_LIFT_DOWN, J_STOP_ON_MAX, LIFT_GAP_S0, T_FOLLOW_BP, T_FOLLOW_V, WET_ACCEL,
   MAP_ON_FRAMES, SIGNAL_GO_FRAMES,
 )
 from openpilot.sunnypilot.selfdrive.controls.lib.long_assist_map import EMPTY, Cert, Kind, MapAhead
@@ -122,8 +122,8 @@ class TestLongAssist:
 
   def test_stopped_lead_found_far_ramps_to_its_stop(self):
     # 2026-11-04 commute: stopped car first seen at 79 m from 14.6 m/s, closing rate 0.12/s
-    onset = float(np.interp(14.6, TAU_ONSET_BP, TAU_ONSET_V))
-    assert 1.3 < stop_decel(79. - STOP_GAP, 14.6, 0., TAU_ONSET) < 1.9 < stop_decel(79. - STOP_GAP, 14.6, 0., onset)
+    onset = TAU_ONSET
+    assert 1.3 < stop_decel(79. - STOP_GAP, 14.6, 0., TAU) < stop_decel(79. - STOP_GAP, 14.6, 0., onset) < 1.9
     d = 79.
     for n in range(1, 21):
       d -= 14.6 * DT_MDL
@@ -261,10 +261,11 @@ class Car:
   idle creep beats small decels; longcontrol's stopping state (v < 0.3 with a target < 0.1, or any shouldStop) ramps to
   stopAccel -2 at 1 m/s^3."""
   N_DELAY = int(0.5 / DT_MDL)
-  ENGAGE_BP, ENGAGE_V = [3., 8., 12.], [0.75, 1.15, 1.45]  # a little under what LA asks: -1.55 engaged, -1.1 mostly not
-  # how long it must be asked past ENGAGE_V: 59 engaged requests past -1.0 at 8-34 m/s (2026-11-14..18) reached -0.9 a
-  # median 1.9 s later at 14-20 m/s (0.4-4.5 s), 0.6-1.2 s at 10-13 m/s; that is 0.5 s delay + 0.3 s lag + this
-  ASK_BP, ASK_V = [10., 15.], [0.3, 1.1]
+  # a little under what LA asks (BRAKE_ENGAGE_V). 217 onsets from coasting 2026-11-09..29: -1.5 held 3-8 s never brought
+  # them in 40+ times at 9-35 m/s; past -1.8 at 12-22 m/s they came in a median 0.6-0.8 s later, 0.8-1.0 s at 9-12 and 22+
+  ENGAGE_BP, ENGAGE_V = [3., 8., 11., 22.], [0.75, 1.15, 1.75, 1.95]
+  # how long it must be asked past ENGAGE_V: the onset is 0.5 s delay + 0.3 s lag + this
+  ASK_BP, ASK_V = [10., 15.], [0.3, 0.1]
   POWERTRAIN = 0.35
 
   def __init__(self, v):
@@ -364,13 +365,14 @@ class TestClosedLoopStops:
   def test_far_stopped_lead_coasts_then_one_decel(self):
     # 238 t=128: stopped queue ~110 m ahead from 15.4 m/s, stock planner not braking yet. Road test 2026-11-09 asked
     # for the decel to start sooner and smaller: it lifts off at once, brings the brakes in once, one smooth decel.
-    # Deployed LA on this plant: braked from 97 m, peak -1.7, crawl 2.2 s
+    # Deployed LA on the old plant: braked from 97 m, peak -1.7, crawl 2.2 s. The measured plant only brings the brakes in
+    # once asked ~1.8 at 15 m/s, so the peak is that engaging bite
     log = drive_to_lead(self.la, 15.4, 130., 0., 0., lambda v, gap: 0.)
     gap, a, a_t = log[:, 1], log[:, 2], log[:, 3]
     k = self.check_stop(log)
     assert gap[np.flatnonzero(a < -0.2)[0]] > 105.  # off the gas as soon as the queue is seen
     assert np.all(np.abs(np.diff(a_t[:k])) / DT_MDL < 3.0)  # requests jerk-limited (the brakes' own bite is the car's)
-    assert -1.7 <= a[:k].min() <= -0.9
+    assert -float(np.interp(15.4, BRAKE_ENGAGE_BP, BRAKE_ENGAGE_V)) <= a[:k].min() <= -0.9
     assert np.sum((log[:k, 0] > 0.05) & (log[:k, 0] < 1.5)) * DT_MDL < 2.0
 
   def test_late_stopped_lead_brakes_at_once(self):
@@ -550,8 +552,8 @@ class TestActuate:
     cmds = [self.la.actuate(-0.8, 15., 0.) for _ in range(20)]
     assert np.all(np.diff(cmds) >= -J_ENGAGE * DT_MDL - 1e-9)  # the extra request ramps in
     assert abs(cmds[-1] + level) < 1e-6
-    for _ in range(20):  # the brakes are on
-      cmd = self.la.actuate(-0.8, 15., -0.9)
+    for _ in range(20):  # the brakes are on (decel past what the powertrain alone gives, ENGAGE_SEEN)
+      cmd = self.la.actuate(-0.8, 15., -1.0)
     assert abs(cmd + 0.8) < 1e-6
 
   def test_mpc_following_stays_on_the_powertrain(self):
@@ -679,6 +681,46 @@ class TestClosedLoopFollow:
     assert v.min() > 7. and gap.min() > 8. and a.min() > -3.4
     assert t[np.flatnonzero((t > 6.) & (a > 0.3))[0]] < 8.  # speeding up within 2 s of the lead (0.8 s is the plant's)
     assert gap[-1] < 6. + 1.1 * v[-1] + 6.  # caught up with it, not drifting back
+
+  def test_lead_braking_ahead_braked_like_the_driver(self):
+    # 293 t=340 (rain, 16 m/s, 23 m behind a lead braking -1.4 to 10 m/s toward a queue) and 28f t=235 (12 m/s, 17 m):
+    # with the old 2.2 s brake onset in lead_decel LA stepped -1.2 -> -3.5 and the driver took over; he brakes such
+    # slowing leads at -1.4..-2.2 (2026-11-29 manual reactions)
+    for v0, gap0 in ((16.1, 23.), (11.8, 17.3)):
+      for wet in (False, True):
+        log_ = follow(full(wet), v0, gap0, v0, lambda t, s: ((-1.4 if 1. < t < 5. else 0.), 0., True), 14.)
+        a, gap, a_t = log_[:, 2], log_[:, 3], log_[:, 5]
+        assert a_t.min() >= -2.3 and a.min() >= -2.3, (v0, wet, a_t.min())
+        assert gap.min() > 10.
+
+  def test_stopped_lead_pulls_away_we_go(self):
+    # 28f t=554.6 / 629.8: stopped 4-7 m behind a car that pulls away. No brake held once it moves, rolling within the
+    # plant's 0.8 s + the stand-in model's own go, never closing in; the MPC sees the lead pulled further on with its
+    # accel kept (the real MPC paced such launches 0.14 -> 0.83 over 1.3 s)
+    for wet in (False, True):
+      for gap0, acc in ((5., 1.5), (5., 0.8), (7., 1.0)):
+        log_ = follow(full(wet), 0., gap0, 0., lambda t, s, acc=acc: ((acc if t > 1. else 0.), 0., True), 10.)
+        t, v, gap, a_t = log_[:, 0], log_[:, 1], log_[:, 3], log_[:, 5]
+        assert a_t[t > 1.5].min() > -0.05, (wet, gap0, acc)
+        assert t[np.flatnonzero(v > 0.3)[0]] - 1. < 2.5 and gap.min() >= gap0 - 0.2 and v[t >= 6.][0] > 2.5
+    la = full()
+    run(la, 20, make_model(0.), lead=make_lead(True, 5., 0., 0.), cs=make_cs(0.))
+    run(la, 15, make_model(0., accel=0.5), lead=make_lead(True, 5.5, 1.0, 0.8), cs=make_cs(0.))
+    one = la.mpc_lead(SimpleNamespace(leadOne=make_lead(True, 5.5, 1.0, 0.8), leadTwo=make_lead()), 0.).leadOne
+    assert one.dRel > 6.5 and one.aLeadTau <= TAU_LEAD_LAUNCH
+
+  def test_lead_crawls_then_clears_our_path(self):
+    # creeping behind a car at ~1 m/s that turns off (out 3.5 m over 2 s, then gone): no brake for it while it leaves,
+    # and we go on once it is clear instead of sitting behind nothing
+    def crawl(t, s):
+      if t < 6.:
+        return (0. if s.v >= 1. else 0.5), 0., True
+      return 0., min((t - 6.) * 1.75, 3.5), t < 8.
+    for wet in (False, True):
+      log_ = follow(full(wet), 1., 9., 1., crawl, 14., v_cruise=13.)
+      t, v, a_t = log_[:, 0], log_[:, 1], log_[:, 5]
+      assert a_t[t > 6.].min() > -0.5
+      assert v[t >= 11.5][0] > 3. and v[-1] > 4.
 
   def test_stop_and_go_waves(self):
     # queue waves: the lead stops for 3 s, goes to ~6 m/s, slows to a stop again (period ~12 s). Steady gap close to the
@@ -813,10 +855,11 @@ def mapped(d, kind=Kind.stop, cert=Cert.sure, hid=7, y=0.):
   return MapAhead(np.zeros(0), np.zeros(0), float(d), kind, cert, hid, y)
 
 
-def drive_to_line(la, v0, line, kind, cert, model, seconds=45., gas_at=None, resume_at=None, blinker=False):
+def drive_to_line(la, v0, line, kind, cert, model, seconds=45., gas_at=None, resume_at=None, blinker=False, use_map=True,
+                  v_cruise=30.):
   """Close the loop toward a mapped stop line `line` m ahead on our approach. model(v, d_line) -> (plan, shouldStop) is
   the stock model; the planner is min(model, LA) with shouldStop = any. gas_at=(t0, t1): the driver's gas (override
-  resets LA); resume_at: a resume press."""
+  resets LA); resume_at: a resume press; use_map=False: the line is not in the map (no priming: v_cruise is the set speed)."""
   car = Car(v0)
   log = []
   for k in range(int(seconds / DT_MDL)):
@@ -825,8 +868,8 @@ def drive_to_line(la, v0, line, kind, cert, model, seconds=45., gas_at=None, res
     m, ss = model(car.v, d_line)
     gas = gas_at is not None and gas_at[0] <= tt < gas_at[1]
     buttons = ('accelCruise',) if resume_at is not None and abs(tt - resume_at) < DT_MDL / 2 else ()
-    la.update(m, make_lead(), make_cs(car.v, gas=gas, a=car.a, blinker=blinker, buttons=buttons), not gas, 30., 0., True,
-              mapped(d_line, kind, cert) if d_line > -4. else EMPTY)
+    la.update(m, make_lead(), make_cs(car.v, gas=gas, a=car.a, blinker=blinker, buttons=buttons), not gas, v_cruise, 0., True,
+              mapped(d_line, kind, cert) if d_line > -4. and use_map else EMPTY)
     a_t, ss = la.apply(m.action.desiredAcceleration, ss)
     if gas:
       car.step(1.0, False)
@@ -850,6 +893,25 @@ def red_light(v, d):
     return make_model(v, accel=-1.5, desired_accel=-0.6), False
   need = v ** 2 / (2 * max(d - 1., 1.))
   return make_model(v, stop_at=max(d - 1., 0.5), desired_accel=-float(min(0.7 * need, 3.5))), v < 0.5
+
+
+def model_stops_at_line(first_seen, gap=None):
+  """The model plans the stop at the line from first_seen m out, its own action 0.7x what that needs (late, as logged).
+  gap=(far, near): Fairy Tale v1.1 between these distances plans a firm decel that does not reach 0.5 m/s inside 10 s, so
+  there is no plan stop point (2bf t=1240-1245, a red light first seen ~110 m out at 18 m/s)."""
+  def model(v, d):
+    if d > first_seen:
+      return make_model(v), False
+    need = v ** 2 / (2 * max(d - 1., 1.))
+    da = -float(min(0.7 * need, 3.5))
+    if gap is not None and gap[1] < d < gap[0] and v > 3.:
+      # its decel plans the stop ~35% beyond the line, and not inside 10 s (logged 2bf t=1241: 131 m extrapolated, line 95 m)
+      a = v ** 2 / (2 * 1.35 * max(d - 1., 1.))
+      if v / a > 10.:
+        return make_model(v, accel=-a, desired_accel=da), False
+      return make_model(v, stop_at=1.35 * max(d - 1., 1.), desired_accel=da), False
+    return make_model(v, stop_at=max(d - 1., 0.5), desired_accel=da), v < 0.5
+  return model
 
 
 class TestIntersections:
@@ -974,3 +1036,135 @@ class TestIntersections:
       if 15. < k * DT_MDL < 25.:
         assert car.v < 0.05 and la.hold
     assert car.v > 0.5 and not la.hold
+
+  def test_stop_with_and_without_the_map(self):
+    # a stop sign from 30 mph (the model sees it from 60 m) and an arterial red from 43 mph first shown ~100 m out
+    # (2bf t=1302 / 1786: LA read those as late yellows with its old 2.2 s brake onset, the driver braked -3.2..-4.1):
+    # full stops at the line, mapped or not, dry and wet, no harder than the driver's -2.4..-3.2
+    for kind, v0, seen, a_min in ((Kind.stop, 13.4, 60., -2.6), (Kind.signal, 19.5, 100., -2.8)):
+      for use_map in (True, False):
+        for wet in (False, True):
+          la = full(wet)
+          log_ = drive_to_line(la, v0, 160., kind, Cert.sure, model_stops_at_line(seen), seconds=30., use_map=use_map,
+                                v_cruise=v0)
+          k = self.check_line_stop(log_, a_min=a_min)
+          assert log_[k:, 0].max() < 0.05 and not la.map_go, (kind, use_map, wet)
+
+  def test_slow_mapped_stop_sign(self):
+    # a mapped stop sign from 5-10 m/s, the model seeing it 15-60 m out: the need stays under the onset, coasted to the
+    # end; the firm finish stopped it 4.3 m back (S_STOP_FIN short of the plan's V_STOP crossing, itself 0.6 m short)
+    for v0 in (5., 8., 10.):
+      for seen in (15., 30., 60.):
+        for wet in (False, True):
+          log_ = drive_to_line(full(wet), v0, 160., Kind.stop, Cert.sure, model_stops_at_line(seen), seconds=70., v_cruise=v0)
+          v, d = log_[:, 0], log_[:, 1]
+          stop = np.flatnonzero(v < 0.05)
+          assert stop.size, (v0, seen, wet)
+          k = stop[0]
+          assert 0.5 <= d[k] <= 2.5 and v[k:].max() < 0.05, (v0, seen, wet, d[k])
+
+  def test_red_light_plan_without_stop_point(self):
+    # Fairy Tale v1.1 at a mapped red: the stop shown from 110 m, then 60-22 m a firm decel with no stop point inside 10 s
+    for wet in (False, True):
+      la = full(wet)
+      log_ = drive_to_line(la, 18.4, 160., Kind.signal, Cert.sure, model_stops_at_line(110., gap=(60., 22.)), seconds=30.)
+      self.check_line_stop(log_, a_min=-2.8)
+
+  def test_arterial_late_yellow_still_the_models(self):
+    # a stop first shown 55 m out at 20 m/s (~4 m/s^2 with the onset): a late yellow, left to the model (D1)
+    log_ = drive_to_line(self.la, 20., 120., Kind.signal, Cert.sure, model_stops_at_line(55.), seconds=6.)
+    assert self.la.map_go and (log_[:, 5] == 0.).all()
+
+
+def bend_kappa(d0, length, kappa, v):
+  """The plan's curvature of a bend d0 m ahead. It under-predicts distant curvature (Fairy Tale: 0.95 / 0.87 / 0.71 of what is
+  driven at 3 / 4 / 6 s)."""
+  return lambda x: np.where((x > d0) & (x < d0 + length), kappa * np.interp(x / v, [0., 3., 4., 6., 10.], [1., .95, .87, .71, .6]), 0.)
+
+
+def curve_run(la, v0, curve_x, kappa, length, v_cruise, seconds=40., map_pts=None, plan_sees=True, powertrain=0.6):
+  """Closed loop on the measured plant approaching a bend of `kappa` (1/m) that starts curve_x m ahead and is `length` m long.
+  The stock planner holds v_cruise (min of cruise accel and the model's e2e); plan_sees=False leaves the model's path
+  straight (only the map knows). The car's powertrain slows it by up to `powertrain` m/s^2 on its own (p90 0.66-0.71 when asked
+  -0.5..-1.5, 2026-11-09..29; the Car default 0.35 is the floor). map_pts = [(world distance m, mapd target m/s)]. Returns t, v, a, x, a_target, lat accel."""
+  car = Car(v0)
+  car.POWERTRAIN = powertrain
+  a_cruise, da = 0., 0.
+  rows = []
+  for k in range(int(seconds / DT_MDL)):
+    da_t = float(np.clip(0.3 * (v_cruise - car.v), -1., 0.8))
+    da += (da_t - da) * DT_MDL / 0.6
+    d0 = curve_x - car.x
+    m = make_model(car.v, accel=da, desired_accel=da, kappa=bend_kappa(d0, length, kappa, car.v) if plan_sees else None)
+    mp = EMPTY
+    if map_pts:
+      dist = np.array([p[0] - car.x for p in map_pts])
+      keep = dist > 0.
+      mp = MapAhead(dist[keep], np.array([p[1] for p in map_pts])[keep], -1., Kind.none)
+    la.update(m, make_lead(), make_cs(car.v, a=car.a), True, v_cruise, 0., True, mp)
+    a_e2e, ss = la.apply(da, False)
+    a_cruise = float(np.clip(np.clip(v_cruise - car.v, -0.5, 2.0), a_cruise - 1.2 * DT_MDL, a_cruise + 1.2 * DT_MDL))
+    a_t = min(a_cruise, a_e2e)
+    car.step(la.actuate(a_t, car.v, car.a), ss)
+    inside = curve_x < car.x < curve_x + length
+    rows.append((k * DT_MDL, car.v, car.a, car.x, a_t, car.v ** 2 * kappa if inside else 0.))
+  return np.array(rows)
+
+
+def v_safe(v, kappa):
+  return float(np.sqrt(np.interp(v, A_LAT_BP, A_LAT_V) / kappa))
+
+
+class TestClosedLoopCurves:
+  def check_curve(self, log_, curve_x, length, kappa, v_cruise, a_min=-1.5, over=1.12, under=0.8, pickup_t=9.):
+    t, v, a, x = log_[:, 0], log_[:, 1], log_[:, 2], log_[:, 3]
+    i_in, i_out = int(np.argmax(x >= curve_x)), int(np.argmax(x >= curve_x + length))
+    vs = v_safe(v[i_in], kappa)
+    assert v[i_in] <= over * vs, (v[i_in], vs)          # at the curve entry no faster than the limit (+ the lift's overshoot)
+    assert v[i_in:i_out].min() >= under * vs, (v[i_in:i_out].min(), vs)  # and not slowed far below it
+    assert a[:i_in].min() >= a_min                        # the approach is no harder than the driver's p90 peak
+    j = i_out + int(np.argmax(v[i_out:] >= 0.9 * v_cruise))
+    assert v[j] >= 0.9 * v_cruise and t[j] - t[i_out] < pickup_t, t[j] - t[i_out]   # picked up again after the exit
+    if v[i_out] < 0.85 * v_cruise:
+      assert np.mean(a[i_out:i_out + 60]) > 0.4     # a real slowdown is picked up at the lift's pace
+
+  def test_city_bend_plan_seen(self):
+    for wet in (False, True):
+      log_ = curve_run(full(wet), 16., 130., 0.025, 60., 16.)
+      self.check_curve(log_, 130., 60., 0.025, 16.)
+
+  def test_highway_bend_plan_seen(self):
+    log_ = curve_run(full(), 30., 330., 0.0033, 150., 30., seconds=50.)
+    self.check_curve(log_, 330., 150., 0.0033, 30., a_min=-1.0, pickup_t=14.)
+
+  def test_roundabout_approach_and_exit(self):
+    log_ = curve_run(full(), 17., 140., 0.05, 55., 17.)
+    self.check_curve(log_, 140., 55., 0.05, 17., a_min=-1.9, pickup_t=10.)  # 8.8 m/s to shed: the driver's p90 peak is 2.2
+
+  def test_gentle_bend_stays_on_the_powertrain(self):
+    # a need of 0.5-0.8 m/s^2 must not trigger the engaging request (-1.8 .. -2.0 at 11+ m/s)
+    log_ = curve_run(full(), 20., 150., 0.012, 80., 20.)
+    assert log_[:, 2].min() > -1.0
+
+  def test_weak_powertrain_brakes_in_at_most_the_engaging_request(self):
+    # the Car's floor (0.35 m/s^2 of powertrain): the need grows, then the brakes come in once, no harder than the engaging request
+    log_ = curve_run(full(), 20., 150., 0.012, 80., 20., powertrain=0.35)
+    self.check_curve(log_, 150., 80., 0.012, 20., a_min=-2.0)
+
+  def test_map_only_real_bend_beyond_the_plan(self):
+    # the bend starts 330 m out at 20 m/s (the plan sees 10 s = 200 m): the map starts a gentle decel, the plan finishes it
+    log_ = curve_run(full(), 20., 330., 0.03, 70., 20., seconds=45., plan_sees=True, map_pts=[(330., 11.), (370., 11.)])
+    self.check_curve(log_, 330., 70., 0.03, 20., a_min=-1.5, pickup_t=12.)
+
+  def test_false_map_target_beyond_the_plan_costs_little(self):
+    # straight road, mapd says 6 m/s 280 m ahead: gentle (<= A_MAP_CURVE_MAX), released when the plan's own range reaches it
+    log_ = curve_run(full(), 20., 5000., 0.0, 10., 20., seconds=40., plan_sees=False, map_pts=[(280., 6.), (300., 6.)])
+    assert log_[:, 2].min() > -A_MAP_CURVE_MAX - 0.3
+    assert log_[:, 1].min() > 20. - 3.5
+    assert log_[-1, 1] > 19.
+
+  def test_false_map_target_inside_the_plan_is_ignored(self):
+    # 5 m/s 100 m ahead of a car doing 20 m/s on a straight plan: the plan decides, nothing brakes
+    la = full()
+    log_ = curve_run(la, 20., 5000., 0.0, 10., 20., seconds=15., plan_sees=False, map_pts=[(100., 5.), (130., 5.)])
+    assert log_[:, 2].min() > -0.2 and la.state != State.curve
