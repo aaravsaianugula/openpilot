@@ -52,7 +52,7 @@ echo 1 > $g/os_desc/use; echo 0xcd > $g/os_desc/b_vendor_code; echo MSFT100 > $g
 [ -e $g/os_desc/c.1 ] || ln -s $g/configs/c.1 $g/os_desc/
 [ -e $g/configs/c.1/ffs.laptop ] || ln -s $g/functions/ffs.laptop $g/configs/c.1/
 mkdir -p {FFS}
-mountpoint -q {FFS} || mount -t functionfs laptop {FFS} -o uid={{uid}},gid={{gid}}
+grep -qs " {FFS} " /proc/mounts || mount -t functionfs laptop {FFS} -o uid={{uid}},gid={{gid}}
 """
 _next_bring_up = 0.
 _ep0: int | None = None  # held open for the process's life: closing it removes the function
@@ -257,7 +257,7 @@ def link_up() -> bool:
 
 def ensure_link() -> bool:
   """link_up(), bringing the gadget up first if needed. Only hardwared (or link_bench) calls this: the caller holds ep0."""
-  global _next_bring_up, _ep0
+  global _next_bring_up, _ep0, last_error
   if UDC.exists() and not _bound() and time.monotonic() > _next_bring_up:
     _next_bring_up = time.monotonic() + 30
     try:
@@ -273,9 +273,12 @@ def ensure_link() -> bool:
         _ep0 = fd
         threading.Thread(target=_ep0_events, args=(fd,), daemon=True).start()
       subprocess.run(["sudo", "sh", "-c", f"echo {UDC.name} > {GADGET}/UDC"], capture_output=True, timeout=10, check=True)
-    except (OSError, subprocess.SubprocessError):
-      pass  # retried in 30 s; a laptop that never links just leaves the chestnut path as it was
+    except (OSError, subprocess.SubprocessError) as e:  # retried in 30 s; a laptop that never links leaves the chestnut path as it was
+      last_error = f"{e!r} {getattr(e, 'stderr', b'') or b''!r}"
   return link_up()
+
+
+last_error = ""  # why the last gadget bring-up failed, for link_bench and ssh debugging
 
 
 class Watchdog:

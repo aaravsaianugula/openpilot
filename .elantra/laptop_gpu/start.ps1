@@ -63,7 +63,8 @@ $guid = "{82cbba0c-55a3-4913-b292-6e4f6ac35408}"
 function Get-Link { Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.InstanceId -like 'USB\VID_1D6B&PID_0105\*' -and $_.Status -eq 'OK' } | Select-Object -First 1 }
 function Set-LinkGuid($d) {  # the gadget sends it as an MS OS property too; this makes sure WinUSB registers it
   $k = "HKLM:\SYSTEM\CurrentControlSet\Enum\$($d.InstanceId)\Device Parameters"
-  if ((Test-Path $k) -and -not (@((Get-ItemProperty $k -ErrorAction SilentlyContinue).DeviceInterfaceGUIDs) -contains $guid)) {
+  $registered = Get-ChildItem "HKLM:\SYSTEM\CurrentControlSet\Control\DeviceClasses\$guid" -ErrorAction SilentlyContinue | Where-Object PSChildName -like '*VID_1D6B&PID_0105*'
+  if ((Test-Path $k) -and -not $registered -and -not (@((Get-ItemProperty $k -ErrorAction SilentlyContinue).DeviceInterfaceGUIDs) -contains $guid)) {
     New-ItemProperty $k -Name DeviceInterfaceGUIDs -PropertyType MultiString -Value @($guid) -Force | Out-Null
     pnputil /restart-device "$($d.InstanceId)" | Out-Null
   }

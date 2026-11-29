@@ -53,15 +53,27 @@ def main() -> int:
     time.sleep(1)
   else:
     if not args.host:
-      print("no laptop on the aux port (gadget link down)")
+      udc = (link.UDC / "state").read_text().strip() if link.UDC.exists() else "no UDC"
+      print(f"no laptop on the aux port: gadget bound {link._bound()}, UDC state {udc}, bring-up error: {link.last_error or 'none'}")
       return 1
 
-  if args.host:
-    sock = socket.create_connection((args.host, link.PORT), timeout=5)
-    sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-  else:
-    sock = link.usb_conn()
-  hello = link.handshake(sock, ref, ref)
+  for attempt in range(3):  # Windows restarts the device once on first plug (start.ps1 registering its interface GUID)
+    try:
+      if args.host:
+        sock = socket.create_connection((args.host, link.PORT), timeout=5)
+        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+      else:
+        sock = link.usb_conn()
+      hello = link.handshake(sock, ref, ref)
+      break
+    except (ConnectionError, TimeoutError) as e:
+      print(f"handshake failed: {e!r}" + ("" if attempt == 2 or args.host else ", retrying"), flush=True)
+      if attempt == 2 or args.host:
+        return 1
+      for _ in range(30):
+        if link.ensure_link():
+          break
+        time.sleep(1)
   if not hello.get("ok"):
     print(f"laptop refused: {hello.get('error')}")
     return 1
