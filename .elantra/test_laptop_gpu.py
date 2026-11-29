@@ -108,6 +108,7 @@ def check_offline_resolve():
       assert server.resolve("abc") == ("a" * 64, 5), "cached ref resolves offline"
       assert server.resolve("never-seen") is None
       assert server.resolve(next(iter(server.HF_ONNX))) == next(iter(server.HF_ONNX.values())), "HF-published ONNX resolves offline"
+      assert server.resolve(link.DEFAULT_MODEL[0]) == server.HF_ONNX[link.DEFAULT_MODEL[0]], "the comma's default model resolves offline"
     finally:
       urllib.request.urlopen = real
 

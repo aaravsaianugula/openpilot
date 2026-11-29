@@ -26,6 +26,9 @@ import numpy as np
 
 HOST, PORT = "127.0.0.1", 8390  # the laptop server's TCP listener: loopback only, for link_bench --host
 MAGIC = b"LGPU"  # starts every hello, so either end can find a new session in a stream left mid-frame
+# With no chestnut model picked, the laptop runs this one (the newest big model that passes its GPU gate), not
+# comma's current default big model, which ships only as AMD binaries for a real chestnut.
+DEFAULT_MODEL = ("be5faaedf153f7f1d1303d2b74f20b1b784605aa", "Fairy Tale Model v1.1 (November 20, 2026)")
 FRAME = struct.Struct("<I")  # seq: client -> server, then each feed input at its layout() offset
 REPLY = struct.Struct("<I")  # seq: server -> client, followed by the float32 outputs
 FRAME_TIMEOUT = 0.1  # a late frame drops to the small model, like a chestnut fault
@@ -356,13 +359,17 @@ class LaptopModel:
     return outputs
 
 
+def selected_model(bundle: dict | None) -> tuple[str, str]:
+  """(ref, name) the laptop should run: the chestnut model picked on the comma or in sunnylink, else DEFAULT_MODEL."""
+  return (bundle["ref"], bundle.get("display_name") or bundle["ref"]) if bundle and bundle.get("ref") else DEFAULT_MODEL
+
+
 def connect() -> tuple[UsbConn, dict]:
   """Handshake with the laptop server (blocks up to ~65 s); raises on any problem."""
   from openpilot.common.params import Params
-  bundle = Params().get("ModelManager_ActiveBundleChestnut") or {}
   sock = usb_conn()
   try:
-    hello = handshake(sock, bundle.get("ref"), bundle.get("display_name"))
+    hello = handshake(sock, *selected_model(Params().get("ModelManager_ActiveBundleChestnut")))
     if not hello.get("ok"):
       raise RuntimeError(hello.get("error"))
     if sorted(name for name, _, _ in hello["feed"]) != sorted(FEED):

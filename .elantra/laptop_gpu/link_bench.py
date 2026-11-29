@@ -46,7 +46,7 @@ def main() -> int:
   ref = args.ref
   if ref is None:
     from openpilot.common.params import Params
-    ref = (Params().get("ModelManager_ActiveBundleChestnut") or {}).get("ref")
+    ref = link.selected_model(Params().get("ModelManager_ActiveBundleChestnut"))[0]
   for _ in range(0 if args.host else 30):
     if link.ensure_link():
       break

@@ -201,3 +201,8 @@ class TestUsbLink:
     conn.settimeout(1)
     with pytest.raises(ConnectionError):
       laptop.recv_into(conn, memoryview(bytearray(4)))
+
+
+def test_default_model_when_none_picked():
+  assert laptop.selected_model(None) == laptop.selected_model({}) == laptop.DEFAULT_MODEL
+  assert laptop.selected_model({"ref": "abc", "display_name": "Picked"}) == ("abc", "Picked")
