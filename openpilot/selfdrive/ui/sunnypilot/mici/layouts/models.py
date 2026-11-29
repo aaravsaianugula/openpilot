@@ -56,6 +56,10 @@ class CurrentModelInfo(Widget):
 
     self.info_header = UnifiedLabel(info_header, 48, max_width=max_width, text_color=header_color, font_weight=FontWeight.DISPLAY)
     self.info_text = UnifiedLabel(info_text, 32, max_width=max_width, text_color=subheader_color, font_weight=FontWeight.ROMAN, scroll=True)
+    # live, not frozen at UI start: the big model comes up (or falls back) after the panel is built
+    self.current_model_text.set_text(lambda: _model_info()[0])
+    self.info_header.set_text(lambda: _model_info()[1])
+    self.info_text.set_text(lambda: _model_info()[2])
 
   def _render(self, _):
     self.current_model_header.set_position(self._rect.x + 20, self._rect.y - 10)

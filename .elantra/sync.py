@@ -156,6 +156,11 @@ OVERLAY_MODIFIED = [
     "openpilot/system/updated/updated.py",
     "openpilot/selfdrive/ui/sunnypilot/mici/layouts/settings.py",
     "openpilot/selfdrive/ui/sunnypilot/mici/onroad/hud_renderer.py",
+    # laptop GPU big model in the UI: active state without a chestnut binary, live model panel, BIG badge onroad
+    "openpilot/selfdrive/ui/ui_state.py",
+    "openpilot/selfdrive/ui/mici/onroad/hud_renderer.py",
+    "openpilot/selfdrive/ui/sunnypilot/model_info.py",
+    "openpilot/selfdrive/ui/sunnypilot/mici/layouts/models.py",
     # The CN7 lateral-accel schedule in clip_curvature. Paired with the test above in
     # OVERLAY_ADDED: registering one and not the other is exactly what this list exists to stop.
     "openpilot/selfdrive/controls/lib/drive_helpers.py",

@@ -9,6 +9,7 @@ import os
 import time
 
 from openpilot.common.hardware.hw import Paths
+from openpilot.selfdrive.modeld import laptop
 from openpilot.selfdrive.ui.ui_state import ui_state, ChestnutState
 from openpilot.sunnypilot.models.fetcher import get_cached_bundles
 from openpilot.sunnypilot.models.helpers import get_active_source, get_selected_bundle, resolve_bundle_by_ref
@@ -39,7 +40,9 @@ def bundles_for_source(source: str):
 
 
 def default_model(source: str) -> str:
-  return DEFAULT_BIG_MODEL if source == 'chestnut' else DEFAULT_MODEL
+  if source == 'chestnut':  # an empty big slot on the laptop runs the laptop's default, not comma's AMD-only one
+    return laptop.DEFAULT_MODEL[1] if laptop.link_up() else DEFAULT_BIG_MODEL
+  return DEFAULT_MODEL
 
 
 def default_model_name(source: str) -> str:

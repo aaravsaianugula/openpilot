@@ -227,14 +227,14 @@ class UIState(UIStateSP):
     if not self.started:
       self.chestnut_present = detected
       self.chestnut_state = (ChestnutState.FAILED if self.chestnut_alert else
-                             ChestnutState.READY if detected and self.chestnut_compiled else
+                             ChestnutState.READY if detected and (self.chestnut_compiled or self.chestnut_active) else
                              ChestnutState.UNCOMPILED if detected else ChestnutState.DISCONNECTED)
       return
 
     model_seen = self.sm.recv_frame["modelV2"] > self.started_frame
     if not self.chestnut_present:
       self.chestnut_state = ChestnutState.DISCONNECTED
-    elif not self.chestnut_compiled:
+    elif not self.chestnut_compiled and not self.chestnut_active:  # the laptop GPU runs the big model with no chestnut binary here
       self.chestnut_state = ChestnutState.UNCOMPILED
     elif self.chestnut_loading or not model_seen:
       self.chestnut_state = ChestnutState.LOADING
