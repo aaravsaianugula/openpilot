@@ -1,17 +1,13 @@
-# Laptop GPU state, for debugging over ssh (also through the comma: ssh -J comma@<comma> KREuclid@192.168.250.2):
+# Laptop GPU state, for debugging over ssh (home WiFi: the cable carries no IP):
 #   powershell -NoProfile -ExecutionPolicy Bypass -File C:\ProgramData\laptop_gpu\repo\.elantra\laptop_gpu\status.ps1 [-Log 40]
 param([int]$Log = 25)
 $root = "$env:ProgramData\laptop_gpu"
-"== link (comma aux port)"
-$a = Get-NetAdapter -ErrorAction SilentlyContinue | Where-Object InterfaceDescription -match 'NCM'
-if (-not $a) { "no NCM adapter: comma not plugged in, or its aux gadget is down" }
-foreach ($n in $a) {
-  "{0} '{1}' {2} {3} {4}" -f $n.InterfaceDescription, $n.Name, $n.Status, $n.LinkSpeed, (Get-NetConnectionProfile -InterfaceIndex $n.ifIndex -ErrorAction SilentlyContinue).NetworkCategory
-  Get-NetIPAddress -InterfaceIndex $n.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue | ForEach-Object { "  ip $($_.IPAddress)/$($_.PrefixLength)" }
-}
-if ($a | Where-Object Status -eq Up) {
-  $r = Test-Connection 192.168.250.1 -Count 5 -ErrorAction SilentlyContinue
-  "ping comma: $(@($r).Count)/5 replies, ms: $(($r | ForEach-Object ResponseTime) -join ' ')"
+"== link (comma aux port: USB bulk, WinUSB)"
+$d = Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object InstanceId -like 'USB\VID_1D6B&PID_0105\*'
+if (-not $d) { "no comma gadget (VID_1D6B&PID_0105): comma not plugged in, or its aux gadget is down" }
+foreach ($n in $d) {
+  "{0} '{1}' status={2} class={3} service={4}" -f $n.InstanceId, $n.FriendlyName, $n.Status, $n.Class, (Get-PnpDeviceProperty -InstanceId $n.InstanceId DEVPKEY_Device_Service -ErrorAction SilentlyContinue).Data
+  "  DeviceInterfaceGUIDs: $((Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Enum\$($n.InstanceId)\Device Parameters" -ErrorAction SilentlyContinue).DeviceInterfaceGUIDs)"
 }
 "== server"
 Get-CimInstance Win32_Process -Filter "Name='python.exe' or Name='powershell.exe'" | Where-Object CommandLine -match 'laptop_gpu' | ForEach-Object {
@@ -21,7 +17,7 @@ Get-CimInstance Win32_Process -Filter "Name='python.exe' or Name='powershell.exe
 Get-NetTCPConnection -LocalPort 8390 -ErrorAction SilentlyContinue | ForEach-Object { "8390 {0} {1}:{2} pid={3} {4}" -f $_.State, $_.RemoteAddress, $_.RemotePort, $_.OwningProcess, (Get-Process -Id $_.OwningProcess).Path }
 $i = Get-ScheduledTaskInfo LaptopGpu -ErrorAction SilentlyContinue
 "task: $((Get-ScheduledTask LaptopGpu -ErrorAction SilentlyContinue).State), last run $($i.LastRunTime), result $($i.LastTaskResult)"
-"== firewall"
+"== firewall (unused by the USB link)"
 Get-NetFirewallRule -Name LaptopGpu, LaptopGpuSsh -ErrorAction SilentlyContinue | ForEach-Object {
   "{0} enabled={1} port={2} remote={3} if={4} {5}" -f $_.Name, $_.Enabled, ($_ | Get-NetFirewallPortFilter).LocalPort, ($_ | Get-NetFirewallAddressFilter).RemoteAddress, ($_ | Get-NetFirewallInterfaceFilter).InterfaceAlias, ($_ | Get-NetFirewallApplicationFilter).Program
 }

@@ -126,3 +126,78 @@ class TestLaptopModel:
     m = make_model(serve(seq_off=5))
     with pytest.raises(RuntimeError):
       run(m)
+
+
+class TestUsbLink:
+  def test_ffs_descriptors_meet_4_9_f_fs_rules(self):
+    import struct
+    blob = laptop.ffs_descriptors()
+    magic, length, flags = struct.unpack_from("<3I", blob)
+    assert (magic, length, flags) == (3, len(blob), 15)
+    counts = struct.unpack_from("<4I", blob, 12)
+    off = 28
+    for speed, n in enumerate(counts[:3]):
+      eps = []
+      for _ in range(n):
+        blen, btype = blob[off], blob[off + 1]
+        if btype == 5:
+          eps.append((blob[off + 2], struct.unpack_from("<H", blob, off + 4)[0]))
+        off += blen
+      assert eps == [(0x81, (64, 512, 1024)[speed]), (0x02, (64, 512, 1024)[speed])]
+    for _ in range(counts[3]):
+      iface, dwlen, bcd, windex = struct.unpack_from("<BIHH", blob, off)
+      assert (iface, bcd) == (0, 1) and windex in (4, 5) and off + dwlen <= len(blob)
+      body = blob[off + 11:off + dwlen]
+      if windex == 4:
+        assert blob[off + 9:off + 11] == b"\x01\x00" and body[1] == 0 and body[2:10] == b"WINUSB\0\0" and body[10:] == bytes(14)
+      else:
+        size, ptype, pnl = struct.unpack_from("<IIH", body)
+        pdl, = struct.unpack_from("<I", body, 10 + pnl)
+        assert size == len(body) == 14 + pnl + pdl and ptype == 1
+        assert body[10:10 + pnl] == b"DeviceInterfaceGUID\0" and body[14 + pnl:] == laptop.WINUSB_GUID.encode() + b"\0"
+      off += dwlen
+    assert off == len(blob)
+    s = laptop.ffs_strings()
+    assert struct.unpack_from("<4I", s) == (2, len(s), 1, 1)
+
+  @staticmethod
+  def pipes():
+    """A UsbConn whose endpoints are pipes; returns it and the laptop's (read fd, write fd)."""
+    import os
+    to_laptop, from_laptop = os.pipe(), os.pipe()
+    return laptop.UsbConn(to_laptop[1], from_laptop[0]), to_laptop[0], from_laptop[1]
+
+  def test_handshake_skips_stale_bytes_and_answers(self):
+    import json
+    import os
+    import struct
+    conn, rd, wr = self.pipes()
+    def laptop_side():
+      head = os.read(rd, 8)
+      assert head[:4] == laptop.MAGIC
+      req = json.loads(os.read(rd, struct.unpack("<I", head[4:])[0]))
+      for nonce in ("stale", req["nonce"]):  # a late answer to an earlier attempt, then this one, after garbage
+        data = json.dumps({"ok": True, "nonce": nonce}).encode()
+        os.write(wr, b"\x07garbage" + laptop.MAGIC + struct.pack("<I", len(data)) + data)
+    t = threading.Thread(target=laptop_side, daemon=True)
+    t.start()
+    assert laptop.handshake(conn, "ref", "name")["ok"]
+    t.join(2)
+
+  def test_silent_laptop_times_out_and_close_ends_the_session(self):
+    conn, _, _ = self.pipes()
+    conn.settimeout(0.05)
+    with pytest.raises(TimeoutError):
+      laptop.recv_into(conn, memoryview(bytearray(4)))
+    conn.close()
+    with pytest.raises(ConnectionError):
+      conn.sendall(b"x")
+    conn.reset().sendall(b"x")  # the next session on the same endpoints
+
+  def test_dead_endpoint_raises(self):
+    import os
+    conn, _, wr = self.pipes()
+    os.close(wr)
+    conn.settimeout(1)
+    with pytest.raises(ConnectionError):
+      laptop.recv_into(conn, memoryview(bytearray(4)))

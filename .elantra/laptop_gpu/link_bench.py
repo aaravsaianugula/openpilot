@@ -6,8 +6,9 @@ timed like modeld's watchdog (openpilot/selfdrive/modeld/laptop.py), without tou
     python link_bench.py [--frames 6000] [--ref <upstream ref>]   (default ref: the chestnut model selected on the comma)
     python link_bench.py --host 127.0.0.1 --ref <ref>            (on the laptop: the server alone, no cable)
 
-Brings the aux-port gadget up if it is down. Loads laptop.py from this checkout by path, so it runs
-from a copy of the two files on a comma that is still on another branch.
+Brings the aux-port gadget up if it is down (and then holds its ep0: run it while hardwared does not, i.e. on a comma
+still on another branch, or it waits for hardwared's link). Loads laptop.py from this checkout by path, so it runs
+from a copy of the two files.
 """
 import argparse
 import importlib.util
@@ -55,11 +56,12 @@ def main() -> int:
       print("no laptop on the aux port (gadget link down)")
       return 1
 
-  sock = socket.create_connection((args.host or link.HOST, link.PORT), timeout=5)
-  sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-  link.send_msg(sock, {"ref": ref, "name": ref})
-  sock.settimeout(60)
-  hello = link.recv_msg(sock)
+  if args.host:
+    sock = socket.create_connection((args.host, link.PORT), timeout=5)
+    sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+  else:
+    sock = link.usb_conn()
+  hello = link.handshake(sock, ref, ref)
   if not hello.get("ok"):
     print(f"laptop refused: {hello.get('error')}")
     return 1

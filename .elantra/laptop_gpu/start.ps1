@@ -1,17 +1,17 @@
-# Run at logon / network-connect by the LaptopGpu task (setup.ps1), elevated: refresh the code, address the comma link, keep the server up.
+# Run at logon / network-connect by the LaptopGpu task (setup.ps1), elevated: refresh the code, watch the comma link, keep the server up.
 # -Local <repo root> copies the files from there instead of GitHub (deploy before pushing).
 param([string]$Branch = "master", [switch]$Prepare, [string]$Local)
 $root = "$env:ProgramData\laptop_gpu"
 $python = "$root\venv\Scripts\python.exe"
 # that python.exe is only a launcher that starts this one as a second process; run it directly as the venv,
-# one process (High priority, the firewall rule's program)
+# one process (High priority)
 $base = "$env:ProgramFiles\Python312\python.exe"
 $server = "$root\repo\.elantra\laptop_gpu\server.py"
 $nvdrs = "$root\repo\.elantra\laptop_gpu\nvdrs.py"
 $saved = "$root\power_saved.json"
 
 # the branch's latest server and protocol, all or nothing; offline keeps what is here
-$files = ".elantra/laptop_gpu/server.py", ".elantra/laptop_gpu/nvdrs.py", ".elantra/laptop_gpu/status.ps1", ".elantra/laptop_gpu/link_bench.py",".elantra/fetch_lfs_object.py", "openpilot/selfdrive/modeld/laptop.py"
+$files = ".elantra/laptop_gpu/server.py", ".elantra/laptop_gpu/nvdrs.py", ".elantra/laptop_gpu/status.ps1", ".elantra/laptop_gpu/link_bench.py",".elantra/fetch_lfs_object.py", ".elantra/laptop_gpu/winusb.py", "openpilot/selfdrive/modeld/laptop.py"
 try {
   foreach ($f in $files) {
     New-Item -ItemType Directory -Force (Split-Path "$root\new\$f") | Out-Null
@@ -58,24 +58,25 @@ function Exit-Linked {
   }
   & $python $nvdrs restore
 }
-function Get-Link { Get-NetAdapter -ErrorAction SilentlyContinue | Where-Object { $_.InterfaceDescription -match 'NCM' -and $_.Status -eq 'Up' } | Select-Object -First 1 }
+# the comma's aux gadget (laptop.py): a WinUSB device by its MS OS compat ID; the server opens it by this interface GUID
+$guid = "{82cbba0c-55a3-4913-b292-6e4f6ac35408}"
+function Get-Link { Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.InstanceId -like 'USB\VID_1D6B&PID_0105\*' -and $_.Status -eq 'OK' } | Select-Object -First 1 }
+function Set-LinkGuid($d) {  # the gadget sends it as an MS OS property too; this makes sure WinUSB registers it
+  $k = "HKLM:\SYSTEM\CurrentControlSet\Enum\$($d.InstanceId)\Device Parameters"
+  if ((Test-Path $k) -and -not (@((Get-ItemProperty $k -ErrorAction SilentlyContinue).DeviceInterfaceGUIDs) -contains $guid)) {
+    New-ItemProperty $k -Name DeviceInterfaceGUIDs -PropertyType MultiString -Value @($guid) -Force | Out-Null
+    pnputil /restart-device "$($d.InstanceId)" | Out-Null
+  }
+}
 
 if ((Test-Path $saved) -and -not (Get-Link)) { Exit-Linked }  # recover from a crash or reboot while linked
 
 $proc = $null
 $linked = $false
 while ($true) {
-  # the comma's USB gadget shows up as a "UsbNcm Host Device" adapter: give it the laptop's end of the link
   $a = Get-Link
   if ($a) {
-    $i = $a.ifIndex
-    if (-not (Get-NetIPAddress -InterfaceIndex $i -IPAddress 192.168.250.2 -PrefixLength 24 -ErrorAction SilentlyContinue)) {
-      Set-NetIPInterface -InterfaceIndex $i -AddressFamily IPv4 -Dhcp Disabled -ErrorAction SilentlyContinue
-      Get-NetIPAddress -InterfaceIndex $i -AddressFamily IPv4 -ErrorAction SilentlyContinue | Remove-NetIPAddress -Confirm:$false -ErrorAction SilentlyContinue
-      New-NetIPAddress -InterfaceIndex $i -IPAddress 192.168.250.2 -PrefixLength 24 | Out-Null
-      Set-NetConnectionProfile -InterfaceIndex $i -NetworkCategory Private -ErrorAction SilentlyContinue
-    }
-    Set-NetFirewallRule -Name LaptopGpu, LaptopGpuSsh -InterfaceAlias $a.Name -ErrorAction SilentlyContinue
+    Set-LinkGuid $a
     if (-not $linked) { Enter-Linked; $linked = $true }
     [void][LG.P]::SetThreadExecutionState([uint32]2147483649)  # ES_CONTINUOUS | ES_SYSTEM_REQUIRED, held by this thread while it lives
   } elseif ($linked) { Exit-Linked; $linked = $false }

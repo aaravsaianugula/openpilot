@@ -29,6 +29,7 @@ sys.path[:0] = [str(REPO), str(REPO / ".elantra")]
 import numpy as np  # noqa: E402
 import fetch_lfs_object as lfs  # noqa: E402
 from openpilot.selfdrive.modeld import laptop as link  # noqa: E402
+import winusb  # noqa: E402
 
 CACHE = REPO  # LFS objects land in REPO/.git/lfs/objects, checks and rebuilt models beside them
 COMMA = "https://raw.githubusercontent.com/commaai/openpilot"
@@ -292,32 +293,55 @@ def prepare_catalog() -> None:
       print(f"{b['display_name']}: {e!r}", flush=True)
 
 
-def serve_one(conn: socket.socket, models: dict) -> None:
-  hello = link.recv_msg(conn)
-  ref, name = hello.get("ref"), hello.get("name") or "comma's default big model"
+def serve_conn(conn, models: dict) -> None:
+  """Sessions on one link until it drops. Each starts with a hello; a hello in place of a frame starts over (the comma's modeld
+  restarted), and a frame that stops arriving midway resyncs on the next hello."""
+  conn.settimeout(None)
+  hello = link.recv_hello(conn)
+  while True:
+    hello = serve_one(conn, models, hello)
+
+
+def serve_one(conn, models: dict, hello: dict) -> dict:
+  """Answer one hello and serve its frames; returns the next hello."""
+  ref, name, nonce = hello.get("ref"), hello.get("name") or "comma's default big model", hello.get("nonce")
   found = resolve(ref) if ref else None
   if found is None:
     ready = sorted(p["name"] for p in prepared().values())
     log(f"refused {name}: no ONNX")
-    return link.send_msg(conn, {"ok": False, "error": f"{name} ships only as AMD binaries for a real chestnut; this laptop runs: {', '.join(ready)}"})
+    link.send_hello(conn, {"ok": False, "nonce": nonce, "error": f"{name} ships only as AMD binaries for a real chestnut; this laptop runs: {', '.join(ready)}"})
+    return link.recv_hello(conn)
   oid, size = found
   if oid not in prepared():
     log(f"refused {name}: not prepared yet, preparing")
     prepare_in_background(oid, size, name)
-    return link.send_msg(conn, {"ok": False, "error": f"preparing {name} for this GPU, ready on a later drive"})
+    link.send_hello(conn, {"ok": False, "nonce": nonce, "error": f"preparing {name} for this GPU, ready on a later drive"})
+    return link.recv_hello(conn)
   if oid not in models:
     models.clear()  # one model in GPU memory at a time: a 4 GB laptop GPU holds one
     models[oid] = Model(prepare(oid, size, name))
     (CACHE / ".git/lfs/last_model").write_text(json.dumps([oid, size, name]))
   model = models[oid]
   model.reset()
-  link.send_msg(conn, {"ok": True, "model": name, "dev": model.dev, "feed": model.feed, "output_slices": model.slices, "output_numel": model.numel})
+  link.send_hello(conn, {"ok": True, "nonce": nonce, "model": name, "dev": model.dev, "feed": model.feed, "output_slices": model.slices,
+                         "output_numel": model.numel})
   log(f"serving {name} on {model.dev}")
   frame = memoryview(model.host)
   steps = []
   try:
     while True:
-      link.recv_into(conn, frame)
+      conn.settimeout(SESSION_TIMEOUT)
+      try:
+        link.recv_into(conn, frame[:4])
+        if bytes(frame[:4]) == link.MAGIC:
+          log("new session from the comma")
+          return link.recv_msg(conn)
+        conn.settimeout(1.)  # the rest of a frame already started
+        link.recv_into(conn, frame[4:])
+      except TimeoutError:
+        log("no frames from the comma, waiting for its next hello")
+        conn.settimeout(None)
+        return link.recv_hello(conn)
       seq, = link.FRAME.unpack_from(model.host)
       t = time.perf_counter()
       out = model.step()
@@ -347,18 +371,42 @@ def serve() -> None:
     models[oid] = Model(prepare(oid, size, name))
   except Exception as e:
     log(f"no model preloaded: {e!r}")
-  srv = socket.create_server(("0.0.0.0", link.PORT))
-  log(f"listening on :{link.PORT}")
+  gpu = threading.Lock()  # one session on the GPU at a time
+  threading.Thread(target=serve_tcp, args=(models, gpu), daemon=True).start()
+  log(f"listening on {link.HOST}:{link.PORT} (loopback bench); waiting for the comma on USB")
+  while True:
+    path = winusb.find(link.WINUSB_GUID)
+    if path is None:
+      time.sleep(0.5)
+      continue
+    try:
+      conn = winusb.UsbHost(path)
+    except OSError as e:
+      log(f"comma link present but not usable: {e!r}")
+      time.sleep(5)
+      continue
+    log("comma linked over USB")
+    with gpu:
+      try:
+        serve_conn(conn, models)
+      except (OSError, ConnectionError) as e:
+        log(f"comma gone: {e!r}")
+      finally:
+        conn.close()
+
+
+def serve_tcp(models: dict, gpu: threading.Lock) -> None:
+  srv = socket.create_server((link.HOST, link.PORT))
   while True:
     conn, addr = srv.accept()
     conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-    conn.settimeout(SESSION_TIMEOUT)
-    try:
-      serve_one(conn, models)
-    except (OSError, ConnectionError) as e:
-      log(f"{addr[0]} gone: {e!r}")
-    finally:
-      conn.close()
+    with gpu:
+      try:
+        serve_conn(conn, models)
+      except (OSError, ConnectionError) as e:
+        log(f"{addr[0]} gone: {e!r}")
+      finally:
+        conn.close()
 
 
 def bench(frames: int) -> None:

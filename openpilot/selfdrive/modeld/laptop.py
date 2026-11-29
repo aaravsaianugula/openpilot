@@ -1,26 +1,31 @@
 """
 A laptop GPU in place of a chestnut.
 
-The comma's aux USB-C port runs a CDC-NCM gadget (192.168.250.1/24); a laptop plugged into it
-gets a USB network adapter (192.168.250.2) and runs .elantra/laptop_gpu/server.py, which holds the
-chestnut-class model and its recurrent state on its own GPU. Each frame the comma warps both
-cameras on its own GPU exactly as for the small model and sends only the warped frames plus the
-float inputs (~400 KB); the laptop answers with the model's output vector.
+The comma's aux USB-C port runs a FunctionFS gadget with one vendor interface (two bulk endpoints)
+that Windows binds to its inbox WinUSB driver through MS OS descriptors; the laptop plugged into it
+runs .elantra/laptop_gpu/server.py, which holds the chestnut-class model and its recurrent state on
+its own GPU. Each frame the comma warps both cameras on its own GPU exactly as for the small model
+and sends only the warped frames plus the float inputs (~400 KB); the laptop answers with the
+model's output vector. (Not CDC-NCM: Windows always picks NTB-32, which this 4.9 kernel's f_ncm
+mangles, upstream fix 550eef0c "f_ncm: Fix NTP-32 support". No IP link, so no ssh over the cable.)
 
 Top-level imports are stdlib + numpy only: the laptop server imports the protocol from here.
 """
 import json
 import os
+import queue
 import socket
 import struct
 import subprocess
+import threading
 import time
 from collections import deque
 from pathlib import Path
 
 import numpy as np
 
-HOST, PORT = "192.168.250.2", 8390
+HOST, PORT = "127.0.0.1", 8390  # the laptop server's TCP listener: loopback only, for link_bench --host
+MAGIC = b"LGPU"  # starts every hello, so either end can find a new session in a stream left mid-frame
 FRAME = struct.Struct("<I")  # seq: client -> server, then each feed input at its layout() offset
 REPLY = struct.Struct("<I")  # seq: server -> client, followed by the float32 outputs
 FRAME_TIMEOUT = 0.1  # a late frame drops to the small model, like a chestnut fault
@@ -33,28 +38,181 @@ ALIGN = 128  # the laptop GPU reads each input in place, so each starts aligned
 
 UDC = Path("/sys/class/udc/a600000.dwc3")
 GADGET = Path("/sys/kernel/config/usb_gadget/laptop")
+FFS = Path("/dev/ffs-laptop")  # ep0 control, ep1 bulk IN (comma -> laptop), ep2 bulk OUT
+USB_ID = (0x1d6b, 0x0105, 0x0201)  # Linux Foundation "FunctionFS Gadget"; a bcdDevice Windows has not cached as descriptor-less
+WINUSB_GUID = "{82cbba0c-55a3-4913-b292-6e4f6ac35408}"  # DeviceInterfaceGUID the laptop opens the link by
+CHUNK = 65536  # per bulk read/write: one kernel buffer each, a multiple of every max packet size
 GADGET_UP = f"""set -e
 g={GADGET}
-if [ "$(cat $g/UDC 2>/dev/null)" != "{UDC.name}" ]; then
-  mkdir -p $g/strings/0x409 $g/configs/c.1/strings/0x409 $g/functions/ncm.usb0
-  echo 0x1d6b > $g/idVendor; echo 0x0104 > $g/idProduct; echo 0x0200 > $g/bcdUSB
-  echo 0xef > $g/bDeviceClass; echo 0x02 > $g/bDeviceSubClass; echo 0x01 > $g/bDeviceProtocol
-  echo comma.ai > $g/strings/0x409/manufacturer; echo "laptop gpu link" > $g/strings/0x409/product
-  echo laptop-gpu > $g/strings/0x409/serialnumber; echo NCM > $g/configs/c.1/strings/0x409/configuration
-  [ -e $g/configs/c.1/ncm.usb0 ] || ln -s $g/functions/ncm.usb0 $g/configs/c.1/
-  echo {UDC.name} > $g/UDC
-fi
-i=$(cat $g/functions/ncm.usb0/ifname)
-! command -v nmcli >/dev/null || nmcli device set $i managed no || true
-ip addr replace 192.168.250.1/24 dev $i
-ip link set $i up
+mkdir -p $g/strings/0x409 $g/configs/c.1/strings/0x409 $g/functions/ffs.laptop
+echo {USB_ID[0]:#06x} > $g/idVendor; echo {USB_ID[1]:#06x} > $g/idProduct; echo {USB_ID[2]:#06x} > $g/bcdDevice; echo 0x0200 > $g/bcdUSB
+echo comma.ai > $g/strings/0x409/manufacturer; echo "laptop gpu link" > $g/strings/0x409/product
+echo laptop-gpu > $g/strings/0x409/serialnumber; echo link > $g/configs/c.1/strings/0x409/configuration
+echo 1 > $g/os_desc/use; echo 0xcd > $g/os_desc/b_vendor_code; echo MSFT100 > $g/os_desc/qw_sign
+[ -e $g/os_desc/c.1 ] || ln -s $g/configs/c.1 $g/os_desc/
+[ -e $g/configs/c.1/ffs.laptop ] || ln -s $g/functions/ffs.laptop $g/configs/c.1/
+mkdir -p {FFS}
+mountpoint -q {FFS} || mount -t functionfs laptop {FFS} -o uid={{uid}},gid={{gid}}
 """
 _next_bring_up = 0.
+_ep0: int | None = None  # held open for the process's life: closing it removes the function
+_usb = None
+
+
+def _bulk_descs(mps: int, ss: bool) -> list[bytes]:
+  iface = struct.pack("<9B", 9, 4, 0, 0, 2, 0xff, 0, 0, 1)  # one vendor interface, 2 endpoints, string 1
+  comp = [struct.pack("<4BH", 6, 0x30, 0, 0, 0)] if ss else []  # SuperSpeed companion: no bursts
+  return [iface, struct.pack("<4BHB", 7, 5, 0x81, 2, mps, 0), *comp, struct.pack("<4BHB", 7, 5, 0x02, 2, mps, 0), *comp]
+
+
+def ffs_descriptors() -> bytes:
+  """FunctionFS v2 blob: full/high/super-speed descriptors and the MS OS 1.0 descriptors for WinUSB.
+  4.9 f_fs rules: OS bcdVersion 1, ext-compat Reserved1 0 (later kernels force 1), names and REG_SZ data as NUL-terminated ASCII."""
+  speeds = [_bulk_descs(64, False), _bulk_descs(512, False), _bulk_descs(1024, True)]
+  compat = struct.pack("<BIHHBB", 0, 11 + 24, 1, 4, 1, 0) + struct.pack("<BB8s8s6s", 0, 0, b"WINUSB", b"", b"")
+  name, data = b"DeviceInterfaceGUID\0", WINUSB_GUID.encode() + b"\0"
+  prop = struct.pack("<IIH", 14 + len(name) + len(data), 1, len(name)) + name + struct.pack("<I", len(data)) + data
+  prop = struct.pack("<BIHHH", 0, 11 + len(prop), 1, 5, 1) + prop
+  body = struct.pack("<4I", *(len(s) for s in speeds), 2) + b"".join(b"".join(s) for s in speeds) + compat + prop
+  return struct.pack("<3I", 3, 12 + len(body), 1 | 2 | 4 | 8) + body  # MAGIC_V2, HAS_FS | HS | SS | MS_OS
+
+
+def ffs_strings() -> bytes:
+  s = struct.pack("<H", 0x0409) + b"laptop gpu link\0"
+  return struct.pack("<4I", 2, 16 + len(s), 1, 1) + s  # STRINGS_MAGIC, length, 1 string, 1 language
+
+
+def _ep0_events(fd: int) -> None:
+  """Drain ep0: the host's class/vendor requests to the interface (WinUSB sends none) are stalled."""
+  try:
+    while True:
+      ev = os.read(fd, 12 * 4)
+      for i in range(0, len(ev) - 11, 12):
+        if ev[i + 8] == 4:  # FUNCTIONFS_SETUP
+          try:
+            os.read(fd, 0) if ev[i] & 0x80 else os.write(fd, b"")  # the opposite direction stalls
+          except OSError:
+            pass
+  except OSError:
+    pass
+
+
+class UsbConn:
+  """Socket-like comma end of the bulk link. A thread per direction, so a stalled laptop costs modeld a timeout, never a blocked
+  frame. One per process: two readers on one endpoint would split its data. close() ends the session, not the threads."""
+  def __init__(self, ep_in: int, ep_out: int):
+    self.timeout: float | None = None
+    self.dead: BaseException | None = None
+    self._rx = bytearray()
+    self._cv = threading.Condition()
+    self._tx: queue.Queue = queue.Queue()
+    self._open = True
+    threading.Thread(target=self._read, args=(ep_out,), daemon=True).start()
+    threading.Thread(target=self._write, args=(ep_in,), daemon=True).start()
+
+  def _fail(self, e: BaseException) -> None:
+    with self._cv:
+      self.dead = e
+      self._cv.notify_all()
+    self._tx.put(None)
+
+  def _read(self, fd: int) -> None:
+    try:
+      while data := os.read(fd, CHUNK):
+        with self._cv:
+          self._rx += data
+          self._cv.notify_all()
+      raise ConnectionError("laptop link closed")
+    except Exception as e:
+      self._fail(e)
+    finally:
+      os.close(fd)
+
+  def _write(self, fd: int) -> None:
+    try:
+      while (data := self._tx.get()) is not None:
+        for i in range(0, len(data), CHUNK):
+          os.write(fd, data[i:i + CHUNK])
+    except Exception as e:
+      self._fail(e)
+    finally:
+      os.close(fd)
+
+  def reset(self) -> "UsbConn":
+    with self._cv:
+      self._rx.clear()
+      self._open = True
+    return self
+
+  def settimeout(self, t: float | None) -> None:
+    self.timeout = t
+
+  def setsockopt(self, *args) -> None:
+    pass
+
+  def _check(self) -> None:
+    if not self._open:
+      raise ConnectionError("laptop session closed")
+    if self.dead is not None:
+      raise ConnectionError(f"laptop link down: {self.dead!r}")
+
+  def sendall(self, data) -> None:
+    self._check()
+    self._tx.put(bytes(data))
+
+  def recv_into(self, view) -> int:
+    with self._cv:
+      if not self._cv.wait_for(lambda: self._rx or self.dead is not None or not self._open, self.timeout):
+        raise TimeoutError("laptop link timed out")
+      if not self._rx:
+        self._check()
+      n = min(len(view), len(self._rx))
+      view[:n] = self._rx[:n]
+      del self._rx[:n]
+      return n
+
+  def close(self) -> None:
+    with self._cv:
+      self._open = False
+      self._rx.clear()
+      self._cv.notify_all()
+
+
+def usb_conn() -> UsbConn:
+  """This process's link to the laptop, a fresh session on it."""
+  global _usb
+  if _usb is None or _usb.dead is not None:
+    _usb = UsbConn(os.open(FFS / "ep1", os.O_RDWR), os.open(FFS / "ep2", os.O_RDWR))
+  return _usb.reset()
 
 
 def send_msg(sock: socket.socket, obj) -> None:
   data = json.dumps(obj).encode()
   sock.sendall(struct.pack("<I", len(data)) + data)
+
+
+def send_hello(sock, obj) -> None:
+  data = json.dumps(obj).encode()
+  sock.sendall(MAGIC + struct.pack("<I", len(data)) + data)
+
+
+def recv_hello(sock, seen: bytes = b""):
+  """The next hello, skipping anything before its MAGIC (the tail of an abandoned session)."""
+  one = bytearray(1)
+  while seen[-4:] != MAGIC:
+    recv_into(sock, memoryview(one))
+    seen = seen[-3:] + bytes(one)
+  return recv_msg(sock)
+
+
+def handshake(sock, ref, name) -> dict:
+  """Ask the laptop for a model; the answer to this request, not a late one to an earlier attempt."""
+  nonce = os.urandom(8).hex()
+  send_hello(sock, {"ref": ref, "name": name, "nonce": nonce})
+  sock.settimeout(60)  # loading a cached model onto the laptop GPU
+  while (hello := recv_hello(sock)).get("nonce") != nonce:
+    pass
+  return hello
 
 
 def recv_into(sock: socket.socket, view: memoryview) -> None:
@@ -82,28 +240,41 @@ def layout(feed) -> tuple[dict[str, int], int]:
   return offsets, end
 
 
-def link_up() -> bool:
-  """True when a laptop has enumerated the aux-port network gadget."""
+def _bound() -> bool:
   try:
-    ifname = (GADGET / "functions/ncm.usb0/ifname").read_text().strip()
-    return Path(f"/sys/class/net/{ifname}/operstate").read_text().strip() == "up"
+    return (GADGET / "UDC").read_text().strip() == UDC.name
+  except OSError:
+    return False
+
+
+def link_up() -> bool:
+  """True when a laptop has configured the aux-port gadget (any process: sysfs, not this one's state)."""
+  try:
+    return _bound() and (UDC / "state").read_text().strip() == "configured"
   except OSError:
     return False
 
 
 def ensure_link() -> bool:
-  """link_up(), bringing the gadget up first if needed. Only hardwared calls this."""
-  global _next_bring_up
-  try:
-    bound = (GADGET / "UDC").read_text().strip() == UDC.name
-  except OSError:
-    bound = False
-  if UDC.exists() and not bound and time.monotonic() > _next_bring_up:
+  """link_up(), bringing the gadget up first if needed. Only hardwared (or link_bench) calls this: the caller holds ep0."""
+  global _next_bring_up, _ep0
+  if UDC.exists() and not _bound() and time.monotonic() > _next_bring_up:
     _next_bring_up = time.monotonic() + 30
     try:
-      subprocess.run(["sudo", "sh", "-c", GADGET_UP], capture_output=True, timeout=10, check=False)
-    except (OSError, subprocess.TimeoutExpired):
-      pass
+      subprocess.run(["sudo", "sh", "-c", GADGET_UP.format(uid=os.getuid(), gid=os.getgid())], capture_output=True, timeout=10, check=True)
+      if _ep0 is None:
+        fd = os.open(FFS / "ep0", os.O_RDWR)
+        try:
+          os.write(fd, ffs_descriptors())
+          os.write(fd, ffs_strings())
+        except OSError:
+          os.close(fd)
+          raise
+        _ep0 = fd
+        threading.Thread(target=_ep0_events, args=(fd,), daemon=True).start()
+      subprocess.run(["sudo", "sh", "-c", f"echo {UDC.name} > {GADGET}/UDC"], capture_output=True, timeout=10, check=True)
+    except (OSError, subprocess.SubprocessError):
+      pass  # retried in 30 s; a laptop that never links just leaves the chestnut path as it was
   return link_up()
 
 
@@ -182,16 +353,13 @@ class LaptopModel:
     return outputs
 
 
-def connect() -> tuple[socket.socket, dict]:
+def connect() -> tuple[UsbConn, dict]:
   """Handshake with the laptop server (blocks up to ~65 s); raises on any problem."""
   from openpilot.common.params import Params
   bundle = Params().get("ModelManager_ActiveBundleChestnut") or {}
-  sock = socket.create_connection((HOST, PORT), timeout=5)
+  sock = usb_conn()
   try:
-    sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-    send_msg(sock, {"ref": bundle.get("ref"), "name": bundle.get("display_name")})
-    sock.settimeout(60)  # loading a cached model onto the laptop GPU
-    hello = recv_msg(sock)
+    hello = handshake(sock, bundle.get("ref"), bundle.get("display_name"))
     if not hello.get("ok"):
       raise RuntimeError(hello.get("error"))
     if sorted(name for name, _, _ in hello["feed"]) != sorted(FEED):
