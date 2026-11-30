@@ -1104,6 +1104,38 @@ class TestIntersections:
       log_ = drive_to_line(la, 18.4, 160., Kind.signal, Cert.sure, model_stops_at_line(110., gap=(60., 22.)), seconds=30.)
       self.check_line_stop(log_, a_min=-2.8)
 
+  def test_red_light_plan_stop_moves_past_the_line_unmapped(self):
+    # the same red with no map: its plan moves the latched stop ~35% past the line from 60 m (STOP_RECEDE_V). Taking that at
+    # once eased the brake -1.9 -> -1.3, then the stop back at the line 22 m out needed -3.16; held, it ends as mapped (-2.0)
+    for wet in (False, True):
+      la = full(wet)
+      log_ = drive_to_line(la, 18.4, 160., Kind.signal, Cert.sure, model_stops_at_line(110., gap=(60., 22.)), seconds=30., use_map=False,
+                           v_cruise=18.4)
+      self.check_line_stop(log_, a_min=-2.5)
+
+  def test_queue_driving_off_releases_the_stop(self):
+    # 2bf t=1591: the model brakes hard for a queue 60 m ahead that is driving off (+1.8), so its plan stops short of it
+    # and that stop latches; as its decel eases the stop recedes. Held there (STOP_RECEDE_V) it braked -3.0..-3.5 for 2 s+
+    # behind a lead pulling away (9 -> 5.4 m/s); behind a moving lead the stop recedes with the plan and lets go
+    for wet in (False, True):
+      la = full(wet)
+      car = Car(15.)
+      lx, lv = 60., 1.
+      brk = []
+      for k in range(int(6. / DT_MDL)):
+        tt = k * DT_MDL
+        lv = min(lv + 1.8 * DT_MDL, 12.)
+        lx += lv * DT_MDL
+        gap = float(lx - car.x)
+        da = float(np.interp(tt, [1., 3.5], [-3.0, -0.6]))
+        m = make_model(car.v, accel=da, desired_accel=da, lead=(gap, lv, 1.8))
+        la.update(m, make_lead(True, gap, lv, 1.8), make_cs(car.v, a=car.a), True, 20., 0., True)
+        a_t, ss = la.apply(da, False)
+        car.step(la.actuate(a_t, car.v, car.a), ss)
+        if tt >= 2.:
+          brk.append(la.a_brake if la.a_brake is not None else 0.)
+      assert min(brk) > -1.0, (wet, min(brk))
+
   def test_arterial_late_yellow_still_the_models(self):
     # a stop first shown 55 m out at 20 m/s (~4 m/s^2 with the onset): a late yellow, left to the model (D1)
     log_ = drive_to_line(self.la, 20., 120., Kind.signal, Cert.sure, model_stops_at_line(55.), seconds=6.)
