@@ -84,6 +84,11 @@ STOP_HIST = 10           # frames of world-frame stop observations
 STOP_MIN_OBS = 4         # observations in STOP_HIST needed to latch
 STOP_MEDIAN_N = 5
 STOP_MISS_MAX = 2        # frames the plan may drop the stop before the latch (and its hold time) resets
+# m/s a latched stop may move away while the model still brakes hard for it: Fairy Tale v1.1 moves its stop for a red ~35%
+# past the line from ~60 to ~22 m out (2bf t=1241); taken at once, unmapped, the brake eased -1.9 -> -1.3, then needed -3.2
+# (-2.5 at 2.0 m/s, -2.0 at 0.5 = mapped). Open loop over 15 drives it acted 38 times, 34 before a stop; the other 4
+# (0.2-0.6 s, 3-8 m) held a stop already latched for a phantom (28f t=1384, 26f t=1881, 27c t=439)
+STOP_RECEDE_V = 0.5
 # Replay (2026-11-03, 8 drives): plans that flicker to a stop for a few frames, and far stops the model
 # drops a second later, were most brake episodes. So nothing until the stop has held CORROBORATE_FRAMES.
 CORROBORATE_FRAMES = 10
@@ -384,6 +389,7 @@ class LongAssist:
     self.stop_hist: deque = deque(maxlen=STOP_HIST)
     self.stop_frames = 0
     self.stop_miss = 0
+    self.stop_x: float | None = None
     self.prev_plan: tuple[np.ndarray, np.ndarray] | None = None
     self.c_plan = 1.
     self.conf_ok = False
@@ -743,9 +749,15 @@ class LongAssist:
       recent = obs[-STOP_MEDIAN_N:]
       self.stop_frames += 1
       stop_spread = float(np.std(recent))
-      d_model = float(np.median(recent)) - self.odom
+      x_stop = float(np.median(recent))
+      # not behind a moving lead: a queue driving off moves the plan's stop with it while the model still brakes (2bf t=1591)
+      if self.stop_latched and self.stop_x is not None and model.action.desiredAcceleration < E2E_BRAKING_HARD and (lead is None or lead[1] < V_LEAD_STOPPED):
+        x_stop = min(x_stop, self.stop_x + STOP_RECEDE_V * DT_MDL)
+      self.stop_x = x_stop
+      d_model = x_stop - self.odom
     else:
       self.stop_frames = 0
+      self.stop_x = None
 
     # --- the mapped stop sign or signal on our approach
     s_map = self.map_stop(map_ahead, v_ego, CS.aEgo, tau, t, x, v, np.array(model.position.y), d_model, leads,
