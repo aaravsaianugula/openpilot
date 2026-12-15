@@ -1,6 +1,7 @@
 # NVIDIA driver profile (global): "Power management mode" = prefer maximum performance, through the driver's own nvapi64.dll.
 # usage: nvdrs.py apply | restore (back to the driver default) | show
-import ctypes as C, sys
+import ctypes as C
+import sys
 
 PMM = 0x1057EB71  # "Power management mode"; 1 = prefer maximum performance
 

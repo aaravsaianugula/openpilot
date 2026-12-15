@@ -206,17 +206,18 @@ class HudRenderer(Widget):
       self._chestnut_fade_time = rl.get_time()
       self._chestnut_icon = icon
     active = ui_state.chestnut_state == ChestnutState.ACTIVE
-    visible = loading or active or rl.get_time() - self._chestnut_fade_time < SET_SPEED_PERSISTENCE  # big model driving: always shown
+    # big model driving: always shown (hidden under active alerts)
+    visible = self._can_draw_top_icons and (loading or active or rl.get_time() - self._chestnut_fade_time < SET_SPEED_PERSISTENCE)
     alpha = self._chestnut_alpha_filter.update(visible)
     if alpha < 1e-2:
       return
 
-    pos = rl.Vector2(rect.x + 14, rect.y + rect.height - 10 - icon.height)
+    pos = rl.Vector2(rect.x + rect.width - 52 - icon.width, rect.y + 12)
     rl.draw_texture_ex(icon, pos, 0.0, 1.0, rl.Color(255, 255, 255, int(255 * opacity * alpha)))
     if active:
       label = tr("BIG")
-      size = measure_text_cached(self._font_bold, label, 36)
-      rl.draw_text_ex(self._font_bold, label, rl.Vector2(pos.x + (icon.width - size.x) / 2, pos.y - size.y - 2), 36, 0,
+      size = measure_text_cached(self._font_bold, label, 28)
+      rl.draw_text_ex(self._font_bold, label, rl.Vector2(pos.x + (icon.width - size.x) / 2, pos.y + icon.height + 2), 28, 0,
                       rl.Color(80, 220, 100, int(255 * alpha)))
 
   def _draw_steering_wheel(self, rect: rl.Rectangle) -> None:

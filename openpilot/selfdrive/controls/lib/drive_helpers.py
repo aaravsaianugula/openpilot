@@ -29,6 +29,11 @@ MAX_LATERAL_ACCEL_NO_ROLL = 3.0  # m/s^2
 # .elantra/guards.py pins both ends of this schedule.
 LAT_ACCEL_LIMIT_BP = [16.0, 22.0]                     # m/s
 LAT_ACCEL_LIMIT_V = [4.0, MAX_LATERAL_ACCEL_NO_ROLL]  # m/s^2
+# CN7: raising lateral accel to 4.0 m/s^2 at stock 5.0 m/s^3 jerk stretched full-turn curvature
+# ramp and turn-exit unwind to 0.80 s (43% of a 90 deg urban turn). Raising city jerk to 8.5 m/s^3
+# cuts ramp/unwind to 0.47 s (matching CN7's 0.51 s torque slew) while keeping >= 22 m/s stock.
+LAT_JERK_LIMIT_BP = [16.0, 22.0]                      # m/s
+LAT_JERK_LIMIT_V = [8.5, MAX_LATERAL_JERK]            # m/s^3
 
 
 def should_stop(v_ego: float, a_target: float) -> bool:
@@ -45,7 +50,8 @@ def smooth_value(val, prev_val, tau, dt=DT_MDL):
 def clip_curvature(v_ego, prev_curvature, new_curvature, roll) -> tuple[float, bool]:
   # This function respects ISO lateral jerk and acceleration limits + a max curvature
   v_ego = max(v_ego, MIN_SPEED)
-  max_curvature_rate = MAX_LATERAL_JERK / (v_ego ** 2)  # inexact calculation, check https://github.com/commaai/openpilot/pull/24755
+  max_lat_jerk = float(np.interp(v_ego, LAT_JERK_LIMIT_BP, LAT_JERK_LIMIT_V))
+  max_curvature_rate = max_lat_jerk / (v_ego ** 2)  # inexact calculation, check https://github.com/commaai/openpilot/pull/24755
   new_curvature = np.clip(new_curvature,
                           prev_curvature - max_curvature_rate * DT_CTRL,
                           prev_curvature + max_curvature_rate * DT_CTRL)

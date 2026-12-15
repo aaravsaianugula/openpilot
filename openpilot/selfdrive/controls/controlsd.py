@@ -51,6 +51,8 @@ class Controls(ControlsExt):
     self.pm = messaging.PubMaster(['carControl', 'controlsState'] + self.pm_services_ext)
 
     self.steer_limited_by_safety = False
+    self._prev_torque_cmd = 0.0
+    self._prev_lat_active = False
     self.curvature = 0.0
     self.desired_curvature = 0.0
 
@@ -145,7 +147,8 @@ class Controls(ControlsExt):
     else:
       new_desired_curvature = model_v2.action.desiredCurvature if CC.latActive else self.curvature
     self.desired_curvature, curvature_limited = clip_curvature(CS.vEgo, self.desired_curvature, new_desired_curvature, lp.roll)
-    lat_delay = self.sm["lateralDelay"].lateralDelay + LAT_SMOOTH_SECONDS
+    lat_delay = (self.lat_delay if self.CP.lateralTuning.which() == 'torque'
+                 else self.sm["lateralDelay"].lateralDelay) + LAT_SMOOTH_SECONDS
 
     actuators.curvature = self.desired_curvature
     steer, lateral_output, lac_log = self.LaC.update(CC.latActive, CS, self.VM, lp,
@@ -196,13 +199,19 @@ class Controls(ControlsExt):
       hudControl.leftLaneDepart = self.sm['driverAssistance'].leftLaneDeparture
       hudControl.rightLaneDepart = self.sm['driverAssistance'].rightLaneDeparture
 
-    if self.lat_active:
+    if self.lat_active and self._prev_lat_active:
       CO = self.sm['carOutput']
       if self.CP.steerControlType == car.CarParams.SteerControlType.angle:
         self.steer_limited_by_safety = abs(CC.actuators.steeringAngleDeg - CO.actuatorsOutput.steeringAngleDeg) > \
                                               STEER_ANGLE_SATURATION_THRESHOLD
       else:
-        self.steer_limited_by_safety = abs(CC.actuators.torque - CO.actuatorsOutput.torque) > 1e-2
+        # card publishes carOutput from frame t-1 before controlsd runs frame t; compare against
+        # frame t-1's commanded torque so clean ramps > 4 counts/frame never false-trigger safety limit.
+        self.steer_limited_by_safety = abs(self._prev_torque_cmd - CO.actuatorsOutput.torque) > 1e-2
+    else:
+      self.steer_limited_by_safety = False
+    self._prev_torque_cmd = float(CC.actuators.torque)
+    self._prev_lat_active = bool(self.lat_active)
 
     # TODO: both controlsState and carControl valids should be set by
     #       sm.all_checks(), but this creates a circular dependency

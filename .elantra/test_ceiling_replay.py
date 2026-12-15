@@ -62,12 +62,15 @@ def panda_constants():
       src = fh.read()
   except OSError:
     return None
-  allow = re.search(r"\.driver_torque_allowance\s*=\s*(\d+)", src)
   mult = re.search(r"\.driver_torque_multiplier\s*=\s*(\d+)", src)
-  raised = re.search(r"HYUNDAI_STEERING_LIMITS_RAISED\s*=\s*HYUNDAI_LIMITS\((\d+)", src)
-  if not (allow and mult and raised):
+  raised = re.search(
+    r"^\s*const\s+TorqueSteeringLimits\s+HYUNDAI_STEERING_LIMITS_RAISED\s*=\s*HYUNDAI_LIMITS_EX\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*\)",
+    src,
+    re.MULTILINE,
+  )
+  if not (mult and raised):
     return None
-  return int(raised.group(1)), int(allow.group(1)), int(mult.group(1))
+  return int(raised.group(1)), int(raised.group(5)), int(mult.group(1))
 
 
 def panda_ceiling(driver, sign=1):

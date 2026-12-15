@@ -88,7 +88,7 @@ def test_overlay_covers():
     check("the submodule gitlink is exempt, not a stray",
           sync._overlay_covers("opendbc_repo"))
     check("an unregistered upstream file is NOT covered",
-          not sync._overlay_covers("openpilot/selfdrive/controls/controlsd.py"))
+          not sync._overlay_covers("openpilot/selfdrive/controls/plannerd.py"))
     check("a prefix near-miss is NOT covered",
           not sync._overlay_covers(".elantranew/guards.py"),
           "startswith without the separator would wrongly cover this")
@@ -116,12 +116,12 @@ def test_unregistered_upstream_edit_is_caught():
     with tempfile.TemporaryDirectory() as tmp:
         repo, base, prev = build_repo(
             tmp,
-            {"openpilot/selfdrive/controls/controlsd.py": "x = 1\n"},
-            {"openpilot/selfdrive/controls/controlsd.py": "x = 2\n"})
+            {"openpilot/selfdrive/controls/plannerd.py": "x = 1\n"},
+            {"openpilot/selfdrive/controls/plannerd.py": "x = 2\n"})
         err = coverage_raises(repo, base, prev)
         check("the check goes red", err is not None,
               "an edit to an unregistered upstream file would be reverted silently")
-        check("and it names the file", err is not None and "controlsd.py" in err, err or "")
+        check("and it names the file", err is not None and "plannerd.py" in err, err or "")
 
 
 def test_unregistered_new_file_is_caught():
@@ -145,15 +145,15 @@ def test_the_exact_pairing_failure_this_exists_for():
         repo, base, prev = build_repo(
             tmp,
             {"openpilot/sunnypilot/selfdrive/controls/lib/lat_accel_factor_schedule.py": "g = 1\n",
-             "openpilot/sunnypilot/selfdrive/controls/lib/latcontrol_torque_ext_base.py": "b = 1\n"},
+             "openpilot/selfdrive/controls/lib/latcontrol_pid.py": "b = 1\n"},
             {"openpilot/sunnypilot/selfdrive/controls/lib/lat_accel_factor_schedule.py": "g = 2\n",
-             "openpilot/sunnypilot/selfdrive/controls/lib/latcontrol_torque_ext_base.py": "b = 2\n"})
+             "openpilot/selfdrive/controls/lib/latcontrol_pid.py": "b = 2\n"})
         err = coverage_raises(repo, base, prev)
         check("an unregistered call site is caught", err is not None,
               "the constants survive and the only line that reads them is reverted -- "
               + "which looks exactly like the fix is still installed")
         check("and it names the call site",
-              err is not None and "latcontrol_torque_ext_base.py" in err, err or "")
+              err is not None and "latcontrol_pid.py" in err, err or "")
 
 
 def test_the_gitlink_alone_does_not_trip_it():
@@ -170,8 +170,35 @@ def test_the_gitlink_alone_does_not_trip_it():
         check("the gitlink is not reported as a stray", err is None, err or "")
 
 
+def test_overlay_lists_are_unique_and_disjoint():
+    print("overlay list integrity")
+    add_dupes = [p for p in set(sync.OVERLAY_ADDED) if sync.OVERLAY_ADDED.count(p) > 1]
+    mod_dupes = [p for p in set(sync.OVERLAY_MODIFIED) if sync.OVERLAY_MODIFIED.count(p) > 1]
+    overlap = set(sync.OVERLAY_ADDED) & set(sync.OVERLAY_MODIFIED)
+    check("OVERLAY_ADDED has no duplicates", not add_dupes, repr(add_dupes))
+    check("OVERLAY_MODIFIED has no duplicates", not mod_dupes, repr(mod_dupes))
+    check("OVERLAY_ADDED and OVERLAY_MODIFIED are disjoint", not overlap, repr(overlap))
+
+
+def test_upstream_openpilot_1_0_detection():
+    print("upstream_includes_openpilot_1_0")
+    with tempfile.TemporaryDirectory() as tmp:
+        repo, pre, v10 = build_repo(
+            tmp,
+            {"openpilot/common/version.h": '#define COMMA_VERSION "0.11.3"\n'},
+            {"openpilot/common/version.h": '#define COMMA_VERSION "1.0"\n'})
+        (repo / "openpilot/common/version.h").write_text('#define COMMA_VERSION "1.1.0"\n', encoding="utf-8")
+        git(repo, "add", "-A")
+        git(repo, "commit", "-qm", "v1.1.0")
+        v11 = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, capture_output=True, text=True).stdout.strip()
+        check("0.11.3 is pre-1.0", not sync.upstream_includes_openpilot_1_0(repo, pre))
+        check("1.0 is detected as openpilot 1.0+", sync.upstream_includes_openpilot_1_0(repo, v10))
+        check("1.1.0 is detected as openpilot 1.0+", sync.upstream_includes_openpilot_1_0(repo, v11))
+
+
 def main():
-    for fn in (test_overlay_covers, test_registered_only_passes,
+    for fn in (test_overlay_covers, test_overlay_lists_are_unique_and_disjoint,
+               test_upstream_openpilot_1_0_detection, test_registered_only_passes,
                test_unregistered_upstream_edit_is_caught, test_unregistered_new_file_is_caught,
                test_the_exact_pairing_failure_this_exists_for,
                test_the_gitlink_alone_does_not_trip_it):

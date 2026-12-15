@@ -33,13 +33,14 @@ GUARDS = Path(__file__).resolve().parent / "guards.py"
 SCHED = "openpilot/sunnypilot/selfdrive/controls/lib/lat_accel_factor_schedule.py"
 JERK = "openpilot/sunnypilot/selfdrive/controls/lib/latcontrol_torque_jerk_aware.py"
 V0 = "openpilot/sunnypilot/selfdrive/controls/lib/latcontrol_torque_v0.py"
+V1 = "openpilot/selfdrive/controls/lib/latcontrol_torque.py"
+EXT_BASE = "openpilot/sunnypilot/selfdrive/controls/lib/latcontrol_torque_ext_base.py"
 TEST = "openpilot/sunnypilot/selfdrive/controls/lib/tests/test_lat_accel_factor_schedule.py"
 TORQUED = "openpilot/selfdrive/locationd/torqued.py"
 SYNC = ".elantra/sync.py"
 
-# Only these are copied into the throwaway tree. A full copy of the superproject is gigabytes and
-# the guard reads exactly six files.
-NEEDED = (SCHED, JERK, V0, TEST, TORQUED, SYNC)
+# Only these are copied into the throwaway tree.
+NEEDED = (SCHED, JERK, V0, V1, EXT_BASE, TEST, TORQUED, SYNC)
 
 
 def load_guards():
@@ -108,8 +109,8 @@ MUTATIONS = (
   ("the error line rewritten", JERK,
    "self._pid_log.error = float(torque_from_setpoint - torque_from_measurement)",
    "self._pid_log.error = float(torque_from_setpoint) - float(torque_from_measurement)"),
-  ("a half-edit landed in the v0 path", V0, "import math\n",
-   "import math\nfrom openpilot.sunnypilot.selfdrive.controls.lib.lat_accel_factor_schedule import lat_accel_factor_gain\n"),
+  ("v0 feedforward division removed", V0,
+   "gravity_adjusted_future_lateral_accel / ff_gain", "gravity_adjusted_future_lateral_accel"),
   ("call site dropped from OVERLAY_MODIFIED", SYNC,
    '    "openpilot/sunnypilot/selfdrive/controls/lib/latcontrol_torque_jerk_aware.py",\n', ""),
   ("schedule module dropped from OVERLAY_ADDED", SYNC,
@@ -131,6 +132,18 @@ MUTATIONS = (
    "scaled_kp_interp(INTERP_SPEEDS, KP_INTERP, CP.carFingerprint)", "KP_INTERP"),
   ("v0 dropped from OVERLAY_MODIFIED", SYNC,
    '    "openpilot/sunnypilot/selfdrive/controls/lib/latcontrol_torque_v0.py",\n', ""),
+  ("v1 PID still built from stock table", V1,
+   "scaled_kp_interp(INTERP_SPEEDS, KP_INTERP, CP.carFingerprint)", "KP_INTERP"),
+  ("v1 feedforward division removed", V1,
+   "gravity_adjusted_future_lateral_accel / ff_gain", "gravity_adjusted_future_lateral_accel"),
+  ("v1 dropped from OVERLAY_MODIFIED", SYNC,
+   '    "openpilot/selfdrive/controls/lib/latcontrol_torque.py",\n', ""),
+  ("ext_base swaps KP globally (NNLC explosion)", EXT_BASE,
+   "self._pid = PIDController(KP, KI,", "self._pid = PIDController(lac_torque.pid._k_p, KI,"),
+  ("JerkAware loses NNLC safety guard on CN7 KP swap", JERK,
+   'and not self.params.get_bool("NeuralNetworkLateralControl"):', ":"),
+  ("ext_base dropped from OVERLAY_MODIFIED", SYNC,
+   '    "openpilot/sunnypilot/selfdrive/controls/lib/latcontrol_torque_ext_base.py",\n', ""),
 )
 
 

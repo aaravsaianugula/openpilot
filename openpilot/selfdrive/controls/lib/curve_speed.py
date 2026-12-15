@@ -2,10 +2,11 @@ import numpy as np
 
 from openpilot.common.constants import ACCELERATION_DUE_TO_GRAVITY
 
-MAX_LAT_ACCEL = 2.8
+MAX_LAT_ACCEL = 3.5
 MAX_ACCEL_OFFSET = 0.5
 MAX_OFFSET_JERK = 0.5
-LOOKAHEAD_TIME = 6.0
+MAX_RELEASE_JERK = 1.5
+LOOKAHEAD_TIME = 4.0
 
 
 class CurveSpeed:
@@ -24,6 +25,6 @@ class CurveSpeed:
       if t < LOOKAHEAD_TIME and abs(lat_accel) >= MAX_LAT_ACCEL:
         target = -MAX_ACCEL_OFFSET
         break
-    max_step = MAX_OFFSET_JERK * self.dt
+    max_step = (MAX_RELEASE_JERK if target == 0.0 else MAX_OFFSET_JERK) * self.dt
     self.accel_offset = float(np.clip(target, self.accel_offset - max_step, self.accel_offset + max_step))
     return self.accel_offset

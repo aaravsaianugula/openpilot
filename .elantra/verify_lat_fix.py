@@ -108,10 +108,10 @@ def main() -> int:
   note("TorqueParamsOverrideEnabled", override)
   note("TorqueControlTune", tune)
 
-  check("the jerk-aware path is on",
-        jerk_aware,
-        "the feedforward correction lives in that path and is INERT without it -- the car would"
-        + " drive today's behaviour while every gate stayed green")
+  using_v0 = (tune == 0.0)
+  check("CN7 low-speed feedforward path is active (v1 native or v0 + jerk-aware)",
+        (not using_v0) or jerk_aware,
+        "v0 requires LateralJerkTorqueController=1; default v1 runs the CN7 schedule natively")
   check("NNLC is off",
         not nnlc,
         "NNLC replaces this feedforward outright; the two cannot both be judged on one drive")
@@ -164,6 +164,12 @@ def main() -> int:
   check("STEER_MAX is the MDPS's measured acceptance limit",
         limits.STEER_MAX == 409,
         "found " + str(limits.STEER_MAX) + "; the MDPS accepts 409 and trips CF_Mdps_ToiFlt at 410")
+  check("STEER_DRIVER_ALLOWANCE is 150 (clears CN7 road-load self-throttling)",
+        limits.STEER_DRIVER_ALLOWANCE == 150,
+        "found " + str(limits.STEER_DRIVER_ALLOWANCE))
+  check("STEER_DELTA_UP / DOWN is 8 / 10 (0.51 s ramp to 409)",
+        (limits.STEER_DELTA_UP, limits.STEER_DELTA_DOWN) == (8, 10),
+        f"found {limits.STEER_DELTA_UP}/{limits.STEER_DELTA_DOWN}")
 
   factor = float(CP.lateralTuning.torque.latAccelFactor)
   print("        feedforward counts for a 2.0 m/s^2 demand, stock vs scheduled:")

@@ -93,10 +93,14 @@ CASES = [
      "opendbc/car/hyundai/values.py",
      ("      if CP.flags & HyundaiFlags.RAISED_LIMITS:\n" +
      "        self.STEER_MAX = 409\n" +
-     "        self.STEER_DRIVER_ALLOWANCE = 100\n"),
+     "        self.STEER_DRIVER_ALLOWANCE = 150\n" +
+     "        self.STEER_DELTA_UP = 8\n" +
+     "        self.STEER_DELTA_DOWN = 10\n"),
      ("    if CP.flags & HyundaiFlags.RAISED_LIMITS:\n" +
      "      self.STEER_MAX = 409\n" +
-     "      self.STEER_DRIVER_ALLOWANCE = 100\n")),
+     "      self.STEER_DRIVER_ALLOWANCE = 150\n" +
+     "      self.STEER_DELTA_UP = 8\n" +
+     "      self.STEER_DELTA_DOWN = 10\n")),
 
     ("the stock ceiling under the raise is removed",
      "opendbc/car/hyundai/values.py",
@@ -107,48 +111,41 @@ CASES = [
     # it wrong looks like a one-line tuning tweak in a diff.
     ("the driver allowance is raised past what panda enforces",
      "opendbc/car/hyundai/values.py",
-     "        self.STEER_DRIVER_ALLOWANCE = 100\n",
-     "        self.STEER_DRIVER_ALLOWANCE = 150\n"),
+     "        self.STEER_DRIVER_ALLOWANCE = 150\n",
+     "        self.STEER_DRIVER_ALLOWANCE = 250\n"),
 
     ("the driver allowance escapes the branch to every Hyundai",
      "opendbc/car/hyundai/values.py",
      "    self.STEER_DRIVER_ALLOWANCE = 50\n",
-     "    self.STEER_DRIVER_ALLOWANCE = 100\n"),
+     "    self.STEER_DRIVER_ALLOWANCE = 150\n"),
 
     ("the raised allowance is dropped, leaving the ceiling raised alone",
      "opendbc/car/hyundai/values.py",
-     "        self.STEER_MAX = 409\n        self.STEER_DRIVER_ALLOWANCE = 100\n",
+     "        self.STEER_MAX = 409\n        self.STEER_DRIVER_ALLOWANCE = 150\n",
      "        self.STEER_MAX = 409\n"),
 
     ("panda ceiling lowered below what opendbc commands",
      "opendbc/safety/modes/hyundai.h",
-     "HYUNDAI_LIMITS(512, 3, 7)",
-     "HYUNDAI_LIMITS(409, 3, 7)"),
+     "HYUNDAI_LIMITS_EX(512, 8, 10, 300, 150)",
+     "HYUNDAI_LIMITS_EX(409, 8, 10, 300, 150)"),
 
-    # The FAIL-OPEN decoy. Both parsers of this line used an unanchored re.search, which takes
-    # the first match anywhere in the file -- so a stale value left in a comment above the live
-    # declaration, which is exactly what a person writes when lowering it, was read instead of
-    # the value in force. Measured before the fix: the real ceiling at 450 with a 512 comment
-    # above it left every guard and subtest GREEN, while panda would have dropped every
-    # frame the schedule commands above 450. It failed open in one direction only, which is why
-    # the plain "lowered" case above never exposed it.
     ("panda ceiling lowered behind a stale comment (fail-open decoy)",
      "opendbc/safety/modes/hyundai.h",
-     "  const TorqueSteeringLimits HYUNDAI_STEERING_LIMITS_RAISED = HYUNDAI_LIMITS(512, 3, 7);",
-     ("  // was: HYUNDAI_STEERING_LIMITS_RAISED = HYUNDAI_LIMITS(512, 3, 7);\n" +
-      "  const TorqueSteeringLimits HYUNDAI_STEERING_LIMITS_RAISED = HYUNDAI_LIMITS(450, 3, 7);")),
+     "  const TorqueSteeringLimits HYUNDAI_STEERING_LIMITS_RAISED = HYUNDAI_LIMITS_EX(512, 8, 10, 300, 150);",
+     ("  // was: HYUNDAI_STEERING_LIMITS_RAISED = HYUNDAI_LIMITS_EX(512, 8, 10, 300, 150);\n" +
+      "  const TorqueSteeringLimits HYUNDAI_STEERING_LIMITS_RAISED = HYUNDAI_LIMITS_EX(450, 8, 10, 300, 150);")),
 
     ("panda ramp rates changed",
      "opendbc/safety/modes/hyundai.h",
-     "HYUNDAI_LIMITS(512, 3, 7)",
-     "HYUNDAI_LIMITS(512, 5, 9)"),
+     "HYUNDAI_LIMITS_EX(512, 8, 10, 300, 150)",
+     "HYUNDAI_LIMITS_EX(512, 5, 9, 300, 150)"),
 
     ("panda put back on the speed-scheduled path (regains the fudges)",
      "opendbc/safety/modes/hyundai.h",
-     "HYUNDAI_STEERING_LIMITS_RAISED = HYUNDAI_LIMITS(512, 3, 7);",
+     "HYUNDAI_STEERING_LIMITS_RAISED = HYUNDAI_LIMITS_EX(512, 8, 10, 300, 150);",
      ("HYUNDAI_STEERING_LIMITS_RAISED = { .max_torque = 512, .dynamic_max_torque = true, " +
      ".max_torque_lookup = { {8.94, 13.41, 13.41}, {500., 409., 409.} }, " +
-     ".max_rate_up = 3, .max_rate_down = 7, .type = TorqueDriverLimited };")),
+     ".max_rate_up = 8, .max_rate_down = 10, .type = TorqueDriverLimited };")),
 
     ("panda tests the raised ceiling before the lower ALT limits",
      "opendbc/safety/modes/hyundai.h",

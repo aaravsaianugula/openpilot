@@ -266,7 +266,11 @@ class LongitudinalMpc:
 
   def set_weights(self, prev_accel_constraint=True, personality=log.LongitudinalPersonality.standard):
     jerk_factor = get_jerk_factor(personality)
-    a_change_cost = A_CHANGE_COST if prev_accel_constraint else 0
+    if prev_accel_constraint:
+      launch_scale = float(np.interp(self.x0[1], [0.0, 2.5], [0.25, 1.0])) if self.x0[2] >= -0.2 else 1.0
+      a_change_cost = A_CHANGE_COST * launch_scale
+    else:
+      a_change_cost = 0
     cost_weights = [X_EGO_OBSTACLE_COST, X_EGO_COST, V_EGO_COST, A_EGO_COST, jerk_factor * a_change_cost, jerk_factor * J_EGO_COST]
     constraint_cost_weights = [LIMIT_COST, LIMIT_COST, LIMIT_COST, DANGER_ZONE_COST]
     self.set_cost_weights(cost_weights, constraint_cost_weights)
@@ -293,6 +297,12 @@ class LongitudinalMpc:
       a_lead = radar_lead.aLeadK
       a_lead_tau = radar_lead.aLeadTau
       model_prob = radar_lead.modelProb
+      # Smooth departing-lead launch pull: ease standstill 6.0 m stop-gap without step discontinuity
+      pull = (1.5
+              * float(np.interp(v_ego, [1.0, 2.0], [1.0, 0.0]))
+              * float(np.interp(v_lead - v_ego, [0.3, 0.8], [0.0, 1.0]))
+              * float(np.interp(a_lead, [0.2, 0.6], [0.0, 1.0])))
+      x_lead = x_lead + pull
     else:
       # Fake a fast lead car, so mpc can keep running in the same mode
       x_lead = 50.0

@@ -5,6 +5,7 @@ that speaks it like .elantra/laptop_gpu/server.py, on a socketpair: no GPU, no c
 
     python .elantra/test_laptop_gpu.py
 """
+import itertools
 import socket
 import sys
 import threading
@@ -14,7 +15,7 @@ import numpy as np
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
-from openpilot.selfdrive.modeld import laptop as link  # noqa: E402
+from openpilot.selfdrive.modeld import laptop as link
 
 FEED = [["new_img", [1, 12, 128, 256], "uint8"], ["desire", [1, 8], "float32"],
         ["traffic_convention", [1, 2], "float32"], ["action_t", [1, 2], "float32"]]
@@ -64,7 +65,7 @@ def main():
   offsets, size = link.layout(FEED)
   assert all(o % link.ALIGN == 0 for o in offsets.values()) and offsets["new_img"] >= link.FRAME.size, offsets
   ends = sorted((o, o + int(np.prod(s)) * np.dtype(d).itemsize) for (_, s, d), o in zip(FEED, offsets.values(), strict=True))
-  assert all(a[1] <= b[0] for a, b in zip(ends, ends[1:])) and ends[-1][1] <= size, "inputs do not overlap"
+  assert all(a[1] <= b[0] for a, b in itertools.pairwise(ends)) and ends[-1][1] <= size, "inputs do not overlap"
 
   client, server = socket.socketpair()
   t = threading.Thread(target=serve, args=(server, 3), daemon=True)

@@ -33,8 +33,8 @@ def stats(dts: np.ndarray) -> str:
   w = link.LAG_WINDOW
   warn = int(np.sum(np.convolve(dts, np.ones(w) / w, "valid") > link.LAG_MEAN)) if len(dts) >= w else 0
   return (f"{len(ms)} frames: median {np.median(ms):.1f} ms, p99 {np.percentile(ms, 99):.1f} ms, max {ms.max():.1f} ms, "
-          f">{link.LAG_FRAME * 1e3:.0f} ms {int(slow.sum())}, >{link.FRAME_TIMEOUT * 1e3:.0f} ms {int(np.sum(ms > link.FRAME_TIMEOUT * 1e3))}, "
-          f"fallbacks ({link.LAG_FRAMES} in a row >{link.LAG_FRAME * 1e3:.0f} ms) {fallbacks}, lag-warning windows {warn}")
+          + f">{link.LAG_FRAME * 1e3:.0f} ms {int(slow.sum())}, >{link.FRAME_TIMEOUT * 1e3:.0f} ms {int(np.sum(ms > link.FRAME_TIMEOUT * 1e3))}, "
+          + f"fallbacks ({link.LAG_FRAMES} in a row >{link.LAG_FRAME * 1e3:.0f} ms) {fallbacks}, lag-warning windows {warn}")
 
 
 def main() -> int:

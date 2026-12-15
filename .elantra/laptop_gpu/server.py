@@ -27,10 +27,10 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(REPO), str(REPO / ".elantra")]
-import numpy as np  # noqa: E402
-import fetch_lfs_object as lfs  # noqa: E402
-from openpilot.selfdrive.modeld import laptop as link  # noqa: E402
-import winusb  # noqa: E402
+import numpy as np
+import fetch_lfs_object as lfs
+from openpilot.selfdrive.modeld import laptop as link
+import winusb
 
 CACHE = REPO  # LFS objects land in REPO/.git/lfs/objects, checks and rebuilt models beside them
 COMMA = "https://raw.githubusercontent.com/commaai/openpilot"
@@ -43,10 +43,10 @@ LFS_ENDPOINTS = ["https://huggingface.co/sunnypilot/sunnypilot-lfs.git/info/lfs"
 # under <training run>/<steps>, the run named in the model commit's message. ref -> (oid, size).
 # Fairy Tale 2 (PR 39490, 2e54b310/24576, oid d2523a08) is left out: it fails the GPU gate here (diff 0.118).
 HF_ONNX = {
-  "be5faaedf153f7f1d1303d2b74f20b1b784605aa": ("be6030a8b0c6a5a0d8b77675c6f1bd652ccfc32c818fbb914b2bc4a8799345b7", 766137036),  # Fairy Tale v1.1, 3f1a78e6/32768
+  "be5faaedf153f7f1d1303d2b74f20b1b784605aa": ("be6030a8b0c6a5a0d8b77675c6f1bd652ccfc32c818fbb914b2bc4a8799345b7", 766137036),  # Fairy Tale v1.1 3f1a78e6
   "8c01fe6b1f05305c05a6bdb9f5f058d642d5d72e": ("4eca9a8288968bf0a7d2e0d783b2d4cf02438ed189b06d25380872f06ec7c772", 766224136),  # Warthog, f835f455/24576
-  "2acfece9d7154f096c6ea80fb6a12a2923c0fa50": ("833d8f965c5db6dcfdf4ef6a5ac29e1470283b3e10bb6c0fd9094c3cca5b6432", 766137036),  # Springbock (SP catalog ref), 96459b27/32768
-  "83fa09bf8b2979aed56d5e638e4a0d2d3c0aadb8": ("833d8f965c5db6dcfdf4ef6a5ac29e1470283b3e10bb6c0fd9094c3cca5b6432", 766137036),  # Springbock (comma 1.0 ref), 96459b27/32768
+  "2acfece9d7154f096c6ea80fb6a12a2923c0fa50": ("833d8f965c5db6dcfdf4ef6a5ac29e1470283b3e10bb6c0fd9094c3cca5b6432", 766137036),  # Springbock SP 96459b27
+  "83fa09bf8b2979aed56d5e638e4a0d2d3c0aadb8": ("833d8f965c5db6dcfdf4ef6a5ac29e1470283b3e10bb6c0fd9094c3cca5b6432", 766137036),  # Springbock 1.0 96459b27
   "ac0f90ebba3987bd7cfb64c6d902b14d69a14dfe": ("4372a461bf5f28e4b85d9e9c9606f7c4d20430e195e4bba87b3db7d76c1f776d", 766137036),  # Impala, c5a2b4de/24576
   "0c1ee5a8ddf4d3aaea3eaa180cdc25a3761c201d": ("d7767e9228fd795b4221a40d35812819a9bb139917e2030064e9205d3b2572a9", 766140256),  # Impala v1.1, 3b61cf0d/24576
 }
@@ -319,7 +319,8 @@ def serve_one(conn, models: dict, hello: dict) -> dict:
   if found is None:
     ready = sorted(p["name"] for p in prepared().values())
     log(f"refused {name}: no ONNX")
-    link.send_hello(conn, {"ok": False, "nonce": nonce, "error": f"{name} ships only as AMD binaries for a real chestnut; this laptop runs: {', '.join(ready)}"})
+    err = f"{name} ships only as AMD binaries for a real chestnut; this laptop runs: {', '.join(ready)}"
+    link.send_hello(conn, {"ok": False, "nonce": nonce, "error": err})
     conn.settimeout(None)  # an earlier session's frame timeout must not end the wait for the next hello
     return link.recv_hello(conn)
   oid, size = found
@@ -375,7 +376,7 @@ def serve_one(conn, models: dict, hello: dict) -> dict:
       if steps[-1] > 0.04 and slow_logged < 30:
         slow_logged += 1
         log(f"slow frame {len(steps)}: {steps[-1] * 1e3:.1f} ms (upload/run/download {'/'.join(f'{x * 1e3:.1f}' for x in model.split)}), "
-            f"{(t - last) * 1e3:.0f} ms after the last frame, {gpu_clocks()}")
+            + f"{(t - last) * 1e3:.0f} ms after the last frame, {gpu_clocks()}")
       last = t
       conn.sendall(link.REPLY.pack(seq) + out.tobytes())
       if len(steps) % 6000 == 0:  # every 5 min of driving, so a live tail over ssh shows how it is going
@@ -417,7 +418,7 @@ def log(msg: str) -> None:
 def step_stats(name: str, steps: list) -> str:
   ms = np.array(steps) * 1e3
   return (f"{name}: {len(ms)} frames, GPU median {np.median(ms):.1f} ms, p99 {np.percentile(ms, 99):.1f} ms, max {ms.max():.1f} ms, "
-          f">{link.LAG_FRAME * 1e3:.0f} ms {int(np.sum(ms > link.LAG_FRAME * 1e3))}")
+          + f">{link.LAG_FRAME * 1e3:.0f} ms {int(np.sum(ms > link.LAG_FRAME * 1e3))}")
 
 
 def serve() -> None:
@@ -475,9 +476,11 @@ def bench(frames: int) -> None:
       model.step()
       times.append((time.perf_counter() - t) * 1e3)
     times = np.array(times[10:])
+    slow_n = int(np.sum(times > link.LAG_FRAME * 1e3))
+    late_n = int(np.sum(times > link.FRAME_TIMEOUT * 1e3))
     print(f"{p['name']}: {len(times)} frames, median {np.median(times):.2f} ms, p99 {np.percentile(times, 99):.2f} ms, max {times.max():.2f} ms, "
-          f">{link.LAG_FRAME * 1e3:.0f} ms {int(np.sum(times > link.LAG_FRAME * 1e3))}, >{link.FRAME_TIMEOUT * 1e3:.0f} ms {int(np.sum(times > link.FRAME_TIMEOUT * 1e3))} "
-          f"(diff {p['diff']:.4f})", flush=True)
+          + f">{link.LAG_FRAME * 1e3:.0f} ms {slow_n}, >{link.FRAME_TIMEOUT * 1e3:.0f} ms {late_n} "
+          + f"(diff {p['diff']:.4f})", flush=True)
     del model
 
 

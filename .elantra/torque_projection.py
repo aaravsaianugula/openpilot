@@ -75,11 +75,11 @@ BAND_NAMES = [f"{lo:g}-{hi:g}" if hi < 1e9 else f"{lo:g}+" for lo, hi in SPEED_B
 
 # CarControllerParams for this platform, restated so the tool does not move when the checkout
 # does. assert_params_match() refuses to run if the real ones have drifted from these.
-RATE_UP = 3
-RATE_DOWN = 7
-# 100 on this platform, raised with the ceiling inside the RAISED_LIMITS branch. This tool
+RATE_UP = 8
+RATE_DOWN = 10
+# 150 on this platform, raised with the ceiling inside the RAISED_LIMITS branch. This tool
 # projects FORWARD, so it must model what the car will do rather than what the archive did.
-DRIVER_ALLOWANCE = 100
+DRIVER_ALLOWANCE = 150
 DRIVER_MULTIPLIER = 2
 DRIVER_FACTOR = 1
 

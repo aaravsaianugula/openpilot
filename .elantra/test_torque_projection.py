@@ -20,6 +20,7 @@ prove the fake matches the parser.
 from __future__ import annotations
 
 import importlib.util
+import itertools
 import sys
 import unittest
 from pathlib import Path
@@ -123,7 +124,7 @@ class TestBands(unittest.TestCase):
         edges = [tuple(float(x) for x in n.split("-")) for n in below]
         self.assertEqual(edges[0][0], 0.0)
         self.assertEqual(edges[-1][1], 8.94)
-        for (_, hi), (lo, _) in zip(edges, edges[1:], strict=False):
+        for (_, hi), (lo, _) in itertools.pairwise(edges):
             self.assertEqual(hi, lo, "a gap here silently drops frames from the report")
 
     def test_negative_speed_has_no_band(self):
@@ -142,8 +143,8 @@ class TestStep(unittest.TestCase):
         self.after = tp.Limits(self.candidate)
 
     def test_rate_limit_binds_from_zero(self):
-        # STEER_DELTA_UP is 3, so a full-demand frame from rest cannot exceed 3 counts.
-        self.assertEqual(tp.step(1.0, 0, 0.0, self.before, 409, False), 3)
+        # STEER_DELTA_UP is 8, so a full-demand frame from rest cannot exceed 8 counts.
+        self.assertEqual(tp.step(1.0, 0, 0.0, self.before, 409, False), 8)
 
     def test_ceiling_binds_when_the_rate_limit_does_not(self):
         self.assertEqual(tp.step(1.0, 409, 0.0, self.before, 409, False), 409)
@@ -156,7 +157,7 @@ class TestStep(unittest.TestCase):
         b = tp.step(1.0, 409, 0.0, self.before, tp.BEFORE_FLAT, False)
         a = tp.step(1.0, 409, 0.0, self.after, self.candidate, True)
         self.assertEqual(b, 409)
-        self.assertEqual(a, 412)
+        self.assertEqual(a, 417)
 
     def test_an_equal_candidate_is_a_no_op_at_every_seed(self):
         # The DEFAULT case, and the one the tool actually ships with: candidate == recorded
@@ -172,7 +173,7 @@ class TestStep(unittest.TestCase):
     def test_driver_override_ramps_the_command_down_not_off(self):
         # driver_max_torque = STEER_MAX + (A + driver)*MULT, clamped at 0, so opposition past
         # the full-yield point sets the target to 0. It does NOT get there in one frame:
-        # STEER_DELTA_DOWN is 7 and the rate limiter floors each step at prev - 7. Asserting an
+        # STEER_DELTA_DOWN is 10 and the rate limiter floors each step at prev - 10. Asserting an
         # instant zero here would be asserting a car that does not exist, and would hide a
         # broken rate limiter.
         #
@@ -181,9 +182,9 @@ class TestStep(unittest.TestCase):
         # stopped being "heavy opposition" and the assertion was measuring the driver clamp
         # rather than the ramp.
         heavy = self._yield_at(409) - 50.0
-        self.assertEqual(tp.step(1.0, 409, heavy, self.before, 409, False), 402)
-        self.assertEqual(tp.step(1.0, 10, heavy, self.before, 409, False), 3)
-        self.assertEqual(tp.step(1.0, 3, heavy, self.before, 409, False), 0)
+        self.assertEqual(tp.step(1.0, 409, heavy, self.before, 409, False), 399)
+        self.assertEqual(tp.step(1.0, 15, heavy, self.before, 409, False), 5)
+        self.assertEqual(tp.step(1.0, 5, heavy, self.before, 409, False), 0)
         # ...and just inside the yield point the command is reduced but NOT to zero, which is
         # the distinction the name of this test is making.
         just_inside = self._yield_at(409) + 5.0
@@ -226,7 +227,7 @@ class TestStep(unittest.TestCase):
             self.assertAlmostEqual(self._yield_at(steer_max),
                                    -steer_max / 2 - tp.DRIVER_ALLOWANCE, places=9)
         self.assertEqual(tp.DRIVER_MULTIPLIER, 2, "the /2 above assumes the HKG multiplier")
-        self.assertEqual(tp.DRIVER_ALLOWANCE, 100,
+        self.assertEqual(tp.DRIVER_ALLOWANCE, 150,
                          "this platform raises the window with the ceiling; see values.py")
 
     def test_the_raise_keeps_steering_where_the_stock_ceiling_had_given_up(self):

@@ -4,9 +4,7 @@ Copyright (c) 2021-, sunnypilot, and a number of other contributors.
 This file is part of sunnypilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 """
-from openpilot.common.realtime import DT_MDL
-
-RELEASE_DEBOUNCE_FRAMES = round(0.1 / DT_MDL)
+RELEASE_DEBOUNCE_FRAMES = 1
 
 
 class StopHold:

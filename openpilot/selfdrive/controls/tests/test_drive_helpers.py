@@ -14,6 +14,7 @@ These tests pin the three things that must stay true after raising it:
   * nothing else in the function moved -- the jerk clamp, the MAX_CURVATURE clamp, the roll term
     and the curvature_limited semantics that the alert depends on.
 """
+import itertools
 import numpy as np
 import pytest
 
@@ -111,6 +112,14 @@ class TestClipCurvatureSchedule:
     v = drive_helpers.LAT_ACCEL_LIMIT_V
     assert list(v) == sorted(v, reverse=True)
 
+  def test_jerk_schedule_is_bounded_and_returns_to_stock(self):
+    bp = drive_helpers.LAT_JERK_LIMIT_BP
+    v = drive_helpers.LAT_JERK_LIMIT_V
+    assert len(bp) == 2 and list(bp) == sorted(bp) and bp[0] >= 14.0
+    assert v[-1] == MAX_LATERAL_JERK
+    assert max(v) <= 10.0
+    assert list(v) == sorted(v, reverse=True)
+
 
 class TestHighwayUnchanged:
   """Above the last breakpoint nothing may move, at all."""
@@ -146,6 +155,12 @@ class TestCityLimitRaised:
     want = 0.5 * (drive_helpers.LAT_ACCEL_LIMIT_V[0] + drive_helpers.LAT_ACCEL_LIMIT_V[1])
     assert settled_lat_accel(mid) == pytest.approx(want, rel=1e-6)
 
+  @pytest.mark.parametrize("v_ego", (3.0, 7.0, 15.0))
+  def test_city_jerk_rate_is_raised(self, v_ego):
+    step, limited = clip_curvature(v_ego, 0.0, HUGE, 0.0)
+    assert step == pytest.approx(drive_helpers.LAT_JERK_LIMIT_V[0] / v_ego ** 2 * DT_CTRL, rel=1e-9)
+    assert bool(limited) is False
+
 
 class TestUntouchedBehaviour:
   """Everything in clip_curvature that must not have moved."""
@@ -154,11 +169,11 @@ class TestUntouchedBehaviour:
     # A step or inversion at a breakpoint would make the car turn tighter as it speeds up.
     speeds = np.arange(1.0, 40.01, 0.25)
     radii = [1.0 / settled_curvature(float(v)) for v in speeds]
-    assert all(b >= a - 1e-9 for a, b in zip(radii, radii[1:], strict=False))
+    assert all(b >= a - 1e-9 for a, b in itertools.pairwise(radii))
 
-  @pytest.mark.parametrize("v_ego", (3.0, 7.0, 15.0, 30.0))
+  @pytest.mark.parametrize("v_ego", (22.0, 30.0, 40.0))
   def test_jerk_clamp_rate_is_unchanged(self, v_ego):
-    # One step from a settled zero must move by exactly the lateral-jerk allowance.
+    # On the highway (>= 22 m/s), one step from a settled zero moves by exact stock lateral-jerk.
     step, limited = clip_curvature(v_ego, 0.0, HUGE, 0.0)
     assert step == pytest.approx(MAX_LATERAL_JERK / v_ego ** 2 * DT_CTRL, rel=1e-9)
     # A frame limited only by the jerk clamp must NOT report curvature_limited: latcontrol.py
@@ -199,6 +214,8 @@ class TestBehaviourPreservingRefactor:
   def test_reproduces_logged_frames(self, monkeypatch):
     monkeypatch.setattr(drive_helpers, "LAT_ACCEL_LIMIT_V",
                         [MAX_LATERAL_ACCEL_NO_ROLL, MAX_LATERAL_ACCEL_NO_ROLL])
+    monkeypatch.setattr(drive_helpers, "LAT_JERK_LIMIT_V",
+                        [MAX_LATERAL_JERK, MAX_LATERAL_JERK])
     for v_ego, roll, prev, model, expected, which in LOG_FIXTURE:
       out, limited = clip_curvature(v_ego, prev, model, roll)
       assert out == pytest.approx(expected, abs=1e-9), f"{which} frame at {v_ego:.2f} m/s"
@@ -212,14 +229,19 @@ class TestBehaviourPreservingRefactor:
       assert signs == {-1.0, 1.0}, f"{kind} rows must exercise both turn directions"
 
   def test_raised_schedule_changes_the_clamped_frames(self):
-    # The mirror of the test above: with the real schedule in place the accel-clamped frames must
-    # move and the others must not. A change that quietly did nothing would pass the replay test.
-    moved = 0
+    # With both city accel and jerk schedules active, city accel and jerk frames advance further
+    # toward model curvature while highway ("none") frames remain exact.
+    moved_accel = 0
+    moved_jerk = 0
     for v_ego, roll, prev, model, expected, which in LOG_FIXTURE:
       out, _ = clip_curvature(v_ego, prev, model, roll)
       if which == "accel":
         assert abs(out) >= abs(expected) - 1e-12
-        moved += abs(out) > abs(expected) + 1e-9
+        moved_accel += abs(out) > abs(expected) + 1e-9
+      elif which == "jerk":
+        assert abs(out - prev) >= abs(expected - prev) - 1e-12
+        moved_jerk += abs(out - prev) > abs(expected - prev) + 1e-9
       else:
         assert out == pytest.approx(expected, abs=1e-9)
-    assert moved > 0, "no accel-clamped frame moved -- the schedule is not being applied"
+    assert moved_accel > 0, "no accel-clamped frame moved -- the schedule is not being applied"
+    assert moved_jerk > 0, "no jerk-clamped frame moved -- the jerk schedule is not being applied"

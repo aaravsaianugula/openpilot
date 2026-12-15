@@ -27,7 +27,9 @@ ROLLBACK_BRANCH = "master-previous"
 # carry its own copy of the number or it just agrees with whatever was published.
 STEER_MAX_RAISED = 409
 PANDA_RAISED_CEILING = 512
-STEER_RATES = (3, 7)
+STEER_RATES = (8, 10)
+PANDA_RAISED_RT_DELTA = 300
+PANDA_RAISED_DRIVER_ALLOWANCE = 150
 PLATFORMS = ("HYUNDAI_ELANTRA_2024", "HYUNDAI_ELANTRA_HEV_2024")
 
 failures: list[str] = []
@@ -184,15 +186,21 @@ def main() -> int:
     # stale number left in the comment above the live line reads instead of the value in
     # force -- and it fails OPEN.
     raised_decl = (r"^\s*const\s+TorqueSteeringLimits\s+HYUNDAI_STEERING_LIMITS_RAISED\s*=" +
-                   r"\s*HYUNDAI_LIMITS\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)")
+                   r"\s*HYUNDAI_LIMITS_EX\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)")
     raised = re.search(raised_decl, safety, re.MULTILINE)
     check("panda declares the raised steering limits", raised is not None)
     if raised is not None:
         check(f"panda enforces {PANDA_RAISED_CEILING}", raised.group(1) == str(PANDA_RAISED_CEILING),
               f"found {raised.group(1)}")
-        check(f"panda keeps upstream ramp rates {STEER_RATES[0]}/{STEER_RATES[1]}",
+        check(f"panda enforces raised ramp rates {STEER_RATES[0]}/{STEER_RATES[1]}",
               (raised.group(2), raised.group(3)) == (str(STEER_RATES[0]), str(STEER_RATES[1])),
               f"found {raised.group(2)}/{raised.group(3)}")
+        check(f"panda enforces raised max_rt_delta {PANDA_RAISED_RT_DELTA}",
+              raised.group(4) == str(PANDA_RAISED_RT_DELTA),
+              f"found {raised.group(4)}")
+        check(f"panda enforces raised driver_torque_allowance {PANDA_RAISED_DRIVER_ALLOWANCE}",
+              raised.group(5) == str(PANDA_RAISED_DRIVER_ALLOWANCE),
+              f"found {raised.group(5)}")
     common_h = contents(odbc, "opendbc/safety/modes/hyundai_common.h", pinned)
     check("panda parses the raised-limits param",
           "HYUNDAI_PARAM_RAISED_LIMITS" in common_h,

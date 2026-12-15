@@ -36,25 +36,13 @@ import json
 import sys
 
 PANDA_CEILING = 512
-PANDA_RATE_UP = 3
-PANDA_RATE_DOWN = 7
+PANDA_RATE_UP = 8
+PANDA_RATE_DOWN = 10
 
-# opendbc/safety/modes/hyundai.h: HYUNDAI_LIMITS sets .max_rt_delta = 112, described in
-# declarations.h as "max change in torque per 250ms interval". At 100 Hz that is 25 frames, so
-# panda's REAL sustained slew ceiling is 112/25 = 4.48 counts/frame no matter what max_rate_up
-# says. A build that raises rate_up to 10 without also raising max_rt_delta does not get rate 10;
-# it gets a safety fault. Any row whose 250 ms travel exceeds this needs BOTH numbers moved.
-PANDA_MAX_RT_DELTA = 112
+PANDA_MAX_RT_DELTA = 300
 RT_INTERVAL_FRAMES = 25
 
-# panda runs the SAME driver clamp shape as opendbc -- TorqueDriverLimited, allowance 50,
-# multiplier 2 (opendbc/safety/modes/hyundai.h HYUNDAI_LIMITS) -- but against max_torque 512
-# rather than opendbc's 409. Its window is therefore 103 counts wider at every driver torque,
-# and opendbc may spend that headroom without a reflash. Solving
-#   409 + (A + d)*2  <=  512 + (50 + d)*2      for all d
-# gives A <= (512 + 100 - 409)/2 = 101.5, so 101 is the largest allowance that stays strictly
-# inside what panda already enforces. Above it, opendbc would command torque panda rejects.
-PANDA_DRIVER_ALLOWANCE = 50
+PANDA_DRIVER_ALLOWANCE = 150
 PANDA_DRIVER_MULTIPLIER = 2
 MAX_ALLOWANCE_NO_REFLASH = (PANDA_CEILING + PANDA_DRIVER_ALLOWANCE * PANDA_DRIVER_MULTIPLIER
                             - 409) // PANDA_DRIVER_MULTIPLIER
@@ -68,12 +56,13 @@ LOW_SPEED = (3.0, 14.0)
 
 # (steer_max, rate_up, rate_down, driver_allowance). Row 0 is what the car runs today.
 GRID = [
-    (409, 3, 7, 100),   # today
+    (409, 8, 10, 150),  # today (CN7 raised limits + panda HYUNDAI_LIMITS_EX)
+    (409, 3, 7, 100),   # previous CN7 allowance-only build
     (409, 3, 7, 50),    # what the archive was recorded under, before the allowance raise
     (409, 3, 7, 75),    # the halfway point, kept so the curve is visible
-    (409, 3, 7, 125),   # OVER panda's window: shown to prove the guard, not as an option
-    (409, 4, 7, 50),    # the most rate today's max_rt_delta=112 can actually sustain
-    (409, 10, 10, 50),  # NOT carrotpilot's rate -- see below; needs max_rt_delta raised too
+    (409, 8, 10, 225),  # OVER panda's window: shown to prove the guard, not as an option
+    (409, 4, 7, 50),    # the most rate stock max_rt_delta=112 can actually sustain
+    (409, 10, 10, 150), # 10/10 rate reference
     (450, 3, 7, 50),    # ceiling only -- and the EPS has already refused this, see below
     (500, 3, 7, 50),
 ]
@@ -102,7 +91,7 @@ def assert_limiter_matches() -> None:
         flags = int(HyundaiFlags.CHECKSUM_CRC8 | HyundaiFlags.CAMERA_SCC | HyundaiFlags.RAISED_LIMITS)
 
     real = CarControllerParams(_Probe())
-    mine = Limits(real.STEER_MAX, PANDA_RATE_UP, PANDA_RATE_DOWN)
+    mine = Limits(real.STEER_MAX, PANDA_RATE_UP, PANDA_RATE_DOWN, PANDA_DRIVER_ALLOWANCE)
     bad = {n: (getattr(mine, n), getattr(real, n))
            for n in ("STEER_DRIVER_ALLOWANCE", "STEER_DRIVER_MULTIPLIER", "STEER_DRIVER_FACTOR",
                      "STEER_DELTA_UP", "STEER_DELTA_DOWN")

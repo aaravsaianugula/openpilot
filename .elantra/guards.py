@@ -51,22 +51,23 @@ LFAHDA_MFC_LEN_STOCK = 4
 STEER_MAX_RAISED = 409
 PANDA_RAISED_CEILING = 512
 STEER_MAX_STOCK = 384
-STEER_RATES = (3, 7)
+STEER_RATES = (8, 10)
+STEER_RATES_STOCK = (3, 7)
+PANDA_RAISED_RT_DELTA = 300
+PANDA_STOCK_RT_DELTA = 112
 
 # The CN7 driver-torque window. opendbc cuts the ceiling by twice the excess over this, and
 # CR_Mdps_StrColTq on this car carries the EPS's own reaction to road load, not just the driver
 # -- so at the HKG default of 50 the car throttles itself back on a signal nobody generated.
 #
-# panda runs the same clamp against max_torque 512 rather than opendbc's 409, so its window is
-# 103 counts wider at every driver torque. Requiring opendbc inside panda for ALL driver torques:
-#     409 + (A + d)*2  <=  512 + (50 + d)*2   ->   A <= 101.5
-# Anything above that commands torque panda rejects, which is a steering dropout rather than a
-# tuning regression. The bound is DERIVED from the two ceilings rather than written down, so if
-# either moves the permitted allowance moves with it instead of going quietly stale.
+# Both opendbc (RAISED_LIMITS) and panda (HYUNDAI_STEERING_LIMITS_RAISED) set allowance 150
+# (matching STEER_THRESHOLD = 150), while panda runs against max_torque 512 rather than 409
+# (103 counts of margin at every driver torque).
 DRIVER_ALLOWANCE_STOCK = 50
-DRIVER_ALLOWANCE_RAISED = 100
+DRIVER_ALLOWANCE_RAISED = 150
+PANDA_DRIVER_ALLOWANCE_RAISED = 150
 DRIVER_MULTIPLIER = 2
-MAX_ALLOWANCE_INSIDE_PANDA = ((PANDA_RAISED_CEILING + DRIVER_ALLOWANCE_STOCK * DRIVER_MULTIPLIER
+MAX_ALLOWANCE_INSIDE_PANDA = ((PANDA_RAISED_CEILING + PANDA_DRIVER_ALLOWANCE_RAISED * DRIVER_MULTIPLIER
                                - STEER_MAX_RAISED) // DRIVER_MULTIPLIER)
 
 # The CN7 lateral-acceleration schedule in clip_curvature (drive_helpers.py). This is a
@@ -433,9 +434,9 @@ def _lat_accel_limit_v(source: str, stock: object) -> list[float] | None:
     whole openpilot package onto a machine these guards are meant to run on with a bare
     Python 3.
     """
+def _schedule_vals(source: str, marker: str, stock_name: str, stock: object) -> list[float] | None:
     if stock is None:
         return None
-    marker = "LAT_ACCEL_LIMIT_V"
     for line in source.splitlines():
         head, sep, tail = line.partition("=")
         if sep and head.strip() == marker:
@@ -447,7 +448,7 @@ def _lat_accel_limit_v(source: str, stock: object) -> list[float] | None:
                 part = part.strip()
                 if not part:
                     continue
-                if part == "MAX_LATERAL_ACCEL_NO_ROLL":
+                if part == stock_name:
                     out.append(float(stock))  # type: ignore[arg-type]
                     continue
                 try:
@@ -456,6 +457,10 @@ def _lat_accel_limit_v(source: str, stock: object) -> list[float] | None:
                     return None
             return out or None
     return None
+
+
+def _lat_accel_limit_v(source: str, stock: object) -> list[float] | None:
+    return _schedule_vals(source, "LAT_ACCEL_LIMIT_V", "MAX_LATERAL_ACCEL_NO_ROLL", stock)
 
 
 def guard_lateral_accel_schedule(repo: Path) -> None:
@@ -527,6 +532,20 @@ def guard_lateral_accel_schedule(repo: Path) -> None:
           "np.interp(v_ego, LAT_ACCEL_LIMIT_BP, LAT_ACCEL_LIMIT_V)" in source,
           "the constants exist but clip_curvature still uses the flat value")
 
+    stock_jerk = consts.get("MAX_LATERAL_JERK")
+    check("MAX_LATERAL_JERK is still the stock ISO value (5.0)",
+          stock_jerk == 5.0, "found " + repr(stock_jerk))
+    j_bp = consts.get("LAT_JERK_LIMIT_BP")
+    j_vals = _schedule_vals(source, "LAT_JERK_LIMIT_V", "MAX_LATERAL_JERK", stock_jerk)
+    check("LAT_JERK_LIMIT_BP is a 2-point increasing schedule",
+          isinstance(j_bp, list) and len(j_bp) == 2 and j_bp == sorted(j_bp) and j_bp[0] >= LAT_ACCEL_TAPER_START_MIN,
+          "found " + repr(j_bp))
+    check("LAT_JERK_LIMIT_V resolves, ends at stock 5.0, is <= 10.0, and non-increasing",
+          j_vals is not None and j_vals[-1] == 5.0 and max(j_vals) <= 10.0 and list(j_vals) == sorted(j_vals, reverse=True),
+          "found " + repr(j_vals))
+    check("clip_curvature reads the lateral-jerk schedule",
+          "np.interp(v_ego, LAT_JERK_LIMIT_BP, LAT_JERK_LIMIT_V)" in source)
+
     sync = read(repo / ".elantra/sync.py")
     check("drive_helpers.py is registered in OVERLAY_MODIFIED",
           '"openpilot/selfdrive/controls/lib/drive_helpers.py"' in sync,
@@ -569,6 +588,8 @@ def guard_ff_lat_accel_schedule(repo: Path) -> None:
     sched_path = repo / "openpilot/sunnypilot/selfdrive/controls/lib/lat_accel_factor_schedule.py"
     jerk_path = repo / "openpilot/sunnypilot/selfdrive/controls/lib/latcontrol_torque_jerk_aware.py"
     v0_path = repo / "openpilot/sunnypilot/selfdrive/controls/lib/latcontrol_torque_v0.py"
+    v1_path = repo / "openpilot/selfdrive/controls/lib/latcontrol_torque.py"
+    ext_base_path = repo / "openpilot/sunnypilot/selfdrive/controls/lib/latcontrol_torque_ext_base.py"
     torqued_path = repo / "openpilot/selfdrive/locationd/torqued.py"
 
     check("lat_accel_factor_schedule.py present", sched_path.is_file())
@@ -668,11 +689,10 @@ def guard_ff_lat_accel_schedule(repo: Path) -> None:
                   "torque_params.friction is already in torque space and is never divided by"
                   + " latAccelFactor, so scheduling it is a different change")
     v0 = read(v0_path)
-    check("the feedforward correction is not duplicated into the v0 path",
-          "lat_accel_factor_gain" not in v0,
-          "the v0 feedforward is in lat-accel space and needs a different expression; a half-edit"
-          + " there is a second, unreviewed formula for the same correction. (v0 legitimately"
-          + " imports scaled_kp_interp -- that is the KP half, which does apply to both paths.)")
+    check("the v0 controller applies the CN7 low-speed feedforward schedule",
+          "lat_accel_factor_gain(CS.vEgo) if self._low_speed_ff_gain else 1.0" in v0
+          and "/ ff_gain" in v0,
+          "v0 cuts low-speed KP via scaled_kp_interp so it must also apply the coupled FF schedule")
 
     # ---- the KP cap, the coupled half ----
     kp_bp = consts.get("KP_SCALE_BP")
@@ -711,12 +731,38 @@ def guard_ff_lat_accel_schedule(repo: Path) -> None:
     check("the v0 controller builds its PID from the scaled table",
           "scaled_kp_interp(INTERP_SPEEDS, KP_INTERP, CP.carFingerprint)" in v0,
           "the KP cap exists but the controller still constructs its PID from the stock schedule")
+    v1 = read(v1_path)
+    ext_base = read(ext_base_path)
+    check("the v1 controller builds its PID from the scaled table",
+          "scaled_kp_interp(INTERP_SPEEDS, KP_INTERP, CP.carFingerprint)" in v1,
+          "default v1 controller must apply the CN7 low-speed KP cap")
+    check("the v1 controller applies the CN7 low-speed feedforward schedule",
+          "lat_accel_factor_gain(CS.vEgo) if self._low_speed_ff_gain else 1.0" in v1
+          and "/ ff_gain" in v1,
+          "default v1 controller must apply CN7 low-speed feedforward schedule natively")
+    check("the v1 controller uses CN7 integrator_min_speed and reset()",
+          "integrator_min_speed(CP.carFingerprint)" in v1 and "def reset(self):" in v1,
+          "v1 controller must unfreeze CN7 low-speed integrator and reset PID on disengage")
+    check("the extension base keeps flat KP=1.0 safe for NNLC",
+          "self._pid = PIDController(KP, KI," in ext_base
+          and "lac_torque.pid._k_p" not in ext_base,
+          "swapping KP in ext_base causes a 16-51x low-speed gain explosion when NNLC is enabled")
+    check("JerkAware restores CN7 speed-scheduled KP only when NNLC is disabled",
+          "not self.params.get_bool(\"NeuralNetworkLateralControl\")" in jerk
+          and "lac_torque.pid._k_p" in jerk,
+          "JerkAware must restore CN7 scaled_kp_interp while leaving NNLC on flat KP=1.0")
     check("the KP cap is gated on the fingerprint",
           "if not ff_gain_applies(car_fingerprint):" in read(sched_path),
           "scaled_kp_interp must return the stock table for every platform this was not measured on")
 
     # Overlay registration.
     sync = read(repo / ".elantra/sync.py")
+    check("the v1 controller is registered in OVERLAY_MODIFIED",
+          '"openpilot/selfdrive/controls/lib/latcontrol_torque.py"' in sync,
+          "the rebuild would drop CN7 fixes from the default v1 torque controller")
+    check("the torque extension base is registered in OVERLAY_MODIFIED",
+          '"openpilot/sunnypilot/selfdrive/controls/lib/latcontrol_torque_ext_base.py"' in sync,
+          "the rebuild would restore the #2125 flat KP=1.0 regression")
     check("the v0 controller is registered in OVERLAY_MODIFIED",
           '"openpilot/sunnypilot/selfdrive/controls/lib/latcontrol_torque_v0.py"' in sync,
           "the rebuild would restore the stock 25x low-speed gain while the feedforward schedule"
@@ -894,7 +940,7 @@ def _allowance_raised_beside_ceiling(source: str) -> bool:
             continue
         assigned = {t.attr for stmt in node.body if isinstance(stmt, ast.Assign)
                     for t in stmt.targets if isinstance(t, ast.Attribute)}
-        if {"STEER_MAX", "STEER_DRIVER_ALLOWANCE"} <= assigned:
+        if {"STEER_MAX", "STEER_DRIVER_ALLOWANCE", "STEER_DELTA_UP", "STEER_DELTA_DOWN"} <= assigned:
             return True
     return False
 
@@ -1030,20 +1076,15 @@ def guard_raised_torque_pair(opendbc: Path) -> None:
     # fed from this same match, so it is neutralised too. Verified by decoy: with the real line
     # lowered to 450 and a 512 comment above it, every guard in this file passed green.
     raised_decl = (r"^\s*const\s+TorqueSteeringLimits\s+HYUNDAI_STEERING_LIMITS_RAISED\s*=" +
-                   r"\s*HYUNDAI_LIMITS\(([^)]*)\)")
+                   r"\s*HYUNDAI_LIMITS_EX\(([^)]*)\)")
     inst = re.search(raised_decl, safety, re.MULTILINE)
-    check("panda instantiates the raised limits from the plain HYUNDAI_LIMITS macro",
+    check("panda instantiates the raised limits from the HYUNDAI_LIMITS_EX macro",
           inst is not None,
           "anything else is a different enforcement path with different fudges")
     if inst is not None:
         args = [a.strip() for a in inst.group(1).split(",")]
         check(f"panda's flat ceiling is {PANDA_RAISED_CEILING}",
               args[:1] == [str(PANDA_RAISED_CEILING)], "found " + str(args[:1]))
-        # The relationship, kept -- but note it is the WEAK half of this pair. panda sits 103
-        # counts above what opendbc commands, and the EPS faults inside that gap, so passing
-        # this check says nothing about whether the car can steer. The literal 409 asserted
-        # against values.py above is what actually holds the line; this only catches the case
-        # where someone raises opendbc past panda as well.
         check(f"what opendbc commands is within panda's {PANDA_RAISED_CEILING}",
               STEER_MAX_RAISED <= int(args[0]) if args[:1] and args[0].isdigit() else False,
               f"opendbc commands {STEER_MAX_RAISED}")
@@ -1051,14 +1092,23 @@ def guard_raised_torque_pair(opendbc: Path) -> None:
               int(args[0]) - STEER_MAX_RAISED == PANDA_RAISED_CEILING - STEER_MAX_RAISED
               if args[:1] and args[0].isdigit() else False,
               "someone widened the band panda does not police; the EPS faults inside it")
-        check(f"steer ramp rates are unchanged at {rate_up}/{rate_down}",
+        check(f"panda raised ramp rates are {rate_up}/{rate_down}",
               args[1:3] == [str(rate_up), str(rate_down)], "found " + str(args[1:3]))
+        check(f"panda raised max_rt_delta is {PANDA_RAISED_RT_DELTA}",
+              args[3:4] == [str(PANDA_RAISED_RT_DELTA)], "found " + str(args[3:4]))
+        check(f"panda raised driver_torque_allowance is {PANDA_DRIVER_ALLOWANCE_RAISED}",
+              args[4:5] == [str(PANDA_DRIVER_ALLOWANCE_RAISED)], "found " + str(args[4:5]))
+
+    check(f"opendbc raises STEER_DELTA_UP/DOWN to {rate_up}/{rate_down} beside the ceiling",
+          _allowance_raised_beside_ceiling(values)
+          and re.search(rf"STEER_DELTA_UP\s*=\s*{rate_up}\b", values) is not None
+          and re.search(rf"STEER_DELTA_DOWN\s*=\s*{rate_down}\b", values) is not None,
+          "rates must be assigned inside RAISED_LIMITS beside STEER_MAX = 409")
+    check(f"the default rates under it are still HKG {STEER_RATES_STOCK[0]}/{STEER_RATES_STOCK[1]}",
+          re.search(rf"self\.STEER_DELTA_UP\s*=\s*{STEER_RATES_STOCK[0]}\b", values) is not None
+          and re.search(rf"self\.STEER_DELTA_DOWN\s*=\s*{STEER_RATES_STOCK[1]}\b", values) is not None)
 
     # --- the driver window, the other half of this branch ------------------------------
-    # STEER_MAX and STEER_DRIVER_ALLOWANCE are a pair on this car: the ceiling decides what may
-    # be asked for, the allowance decides how much survives the column-torque sensor. Asserted
-    # as literals AND against panda, because the relational check alone would pass an allowance
-    # of 200 that panda silently rejects, and the literal alone goes stale if a ceiling moves.
     check(f"opendbc raises STEER_DRIVER_ALLOWANCE to {DRIVER_ALLOWANCE_RAISED} beside the ceiling",
           _allowance_raised_beside_ceiling(values)
           and re.search(rf"STEER_DRIVER_ALLOWANCE\s*=\s*{DRIVER_ALLOWANCE_RAISED}\b", values)
@@ -1073,13 +1123,14 @@ def guard_raised_torque_pair(opendbc: Path) -> None:
           DRIVER_ALLOWANCE_RAISED <= MAX_ALLOWANCE_INSIDE_PANDA,
           f"{DRIVER_ALLOWANCE_RAISED} commands torque panda rejects -- a steering dropout, not "
           + "a tuning regression")
-    pa = re.search(r"\.driver_torque_allowance\s*=\s*(\d+)", safety)
     pm = re.search(r"\.driver_torque_multiplier\s*=\s*(\d+)", safety)
-    check("panda's driver window is the one that bound was derived from",
-          pa is not None and pm is not None
-          and int(pa.group(1)) == DRIVER_ALLOWANCE_STOCK
-          and int(pm.group(1)) == DRIVER_MULTIPLIER,
-          "panda's allowance or multiplier moved, so the derived bound above is now wrong")
+    stock_macro = re.search(r"HYUNDAI_LIMITS_EX\(\(steer\),\s*\(rate_up\),\s*\(rate_down\),\s*(\d+),\s*(\d+)\)", safety)
+    check("panda stock macro still enforces stock rt_delta and driver allowance",
+          stock_macro is not None
+          and int(stock_macro.group(1)) == PANDA_STOCK_RT_DELTA
+          and int(stock_macro.group(2)) == DRIVER_ALLOWANCE_STOCK
+          and pm is not None and int(pm.group(1)) == DRIVER_MULTIPLIER,
+          "stock HYUNDAI_LIMITS rt_delta, allowance, or multiplier drifted")
 
     # NEITHER SIDE READS SPEED, and this is panda's half of that. If anything puts the CN7
     # back on panda's dynamic path, panda silently regains the -1 m/s shift and the +1 count of
@@ -1205,6 +1256,90 @@ def guard_model_catalog(repo: Path) -> None:
           + " picker with no error")
 
 
+def guard_cn7_longitudinal_and_radar(repo: Path, opendbc: Path) -> None:
+    """Verify CN7 longitudinal launch, CAMERA_SCC radar NaN, modeld lag, and resolver clock fixes."""
+    print("\n[longitudinal & radar] CN7 launch, CAMERA_SCC NaN, modeld lag, resolver clock")
+    radard = read(repo / "openpilot/selfdrive/controls/radard.py")
+    check("radard handles CAMERA_SCC NaN yRel in potential_low_speed_lead",
+          "allow_nan_y" in radard and "math.isnan(self.yRel)" in radard)
+    check("radard guards match_vision_to_track against NaN yRel",
+          "1.0 if math.isnan(c.yRel)" in radard)
+
+    modeld = read(repo / "openpilot/selfdrive/modeld/modeld.py")
+    check("modeld preserves max(2.5, v_ego)**2 training scaling",
+          "(max(2.5, v_ego))**2" in modeld)
+    check("modeld reduces LONG_SMOOTH_SECONDS to 0.1",
+          "LONG_SMOOTH_SECONDS = 0.1" in modeld)
+    check("modeld uses model.lat_delay for LagdToggle consistency",
+          "lat_delay = model.lat_delay + LAT_SMOOTH_SECONDS" in modeld)
+
+    planner = read(repo / "openpilot/selfdrive/controls/lib/longitudinal_planner.py")
+    check("longitudinal_planner raises J_CRUISE_VALS for launch responsiveness",
+          "J_CRUISE_VALS = [3.2, 1.8, 1.0, 0.6]" in planner)
+    check("longitudinal_planner floors negative a_cruise_prev on launch/open-road engage",
+          "a_cruise_prev = 0.0" in planner and "a_min >= A_CRUISE_MIN" in planner)
+
+    mpc = read(repo / "openpilot/selfdrive/controls/lib/longitudinal_mpc_lib/long_mpc.py")
+    check("long_mpc keeps compiled STOP_DISTANCE = 6.0 untouched",
+          "STOP_DISTANCE = 6.0" in mpc)
+    check("long_mpc applies smooth departing-lead launch pull and non-braking low-speed a_change scaling",
+          "x_lead = x_lead + pull" in mpc and "launch_scale" in mpc and "self.x0[2] >= -0.2" in mpc)
+
+    cspeed = read(repo / "openpilot/selfdrive/controls/lib/curve_speed.py")
+    aboost = read(repo / "openpilot/selfdrive/controls/lib/accel_boost.py")
+    shold = read(repo / "openpilot/sunnypilot/selfdrive/controls/lib/stop_hold.py")
+    check("curve_speed raises MAX_LAT_ACCEL to 3.5 and adds fast release jerk",
+          "MAX_LAT_ACCEL = 3.5" in cspeed and "MAX_RELEASE_JERK = 1.5" in cspeed)
+    check("accel_boost uses smooth curve_gate instead of hard zeroing on curve_offset != 0",
+          "curve_gate = float(np.interp(-curve_offset" in aboost)
+    check("stop_hold reduces release debounce to 1 frame (50 ms)",
+          "RELEASE_DEBOUNCE_FRAMES = 1" in shold)
+
+    ctrl = read(repo / "openpilot/selfdrive/controls/controlsd.py")
+    ctrlext = read(repo / "openpilot/sunnypilot/selfdrive/controls/controlsd_ext.py")
+    check("controlsd fixes 1-frame carOutput torque phase-lag and LagdToggle lat_delay",
+          "_prev_torque_cmd" in ctrl and "self.lat_delay" in ctrl and "_lagd_toggle" in ctrlext)
+
+    resolver = read(repo / "openpilot/sunnypilot/selfdrive/controls/lib/speed_limit/speed_limit_resolver.py")
+    check("speed_limit_resolver uses time.time() with TID251 noqa instead of time.monotonic()",
+          "time.monotonic() - gps_data.unixTimestampMillis" not in resolver
+          and "time.time() - gps_data.unixTimestampMillis" in resolver
+          and "# noqa: TID251" in resolver)
+
+    hlong = read(opendbc / "opendbc/sunnypilot/car/hyundai/longitudinal/controller.py")
+    check("hyundai longitudinal controller gates 2.0 starting jerk and 0.5 s stopping_count to CN7",
+          "upper_limit = 2.0 if self.CP.carFingerprint == CAR.HYUNDAI_ELANTRA_2024 else 0.5" in hlong
+          and "if self.stopping_count >= 10:" in hlong)
+
+    hcan = read(opendbc / "opendbc/car/hyundai/hyundaican.py")
+    hcc = read(opendbc / "opendbc/car/hyundai/carcontroller.py")
+    hif = read(opendbc / "opendbc/car/hyundai/interface.py")
+    check("hyundaican restores tight SCC11 close-lead ESC signals on CN7",
+          "tight_scc11 = CP.carFingerprint == CAR.HYUNDAI_ELANTRA_2024" in hcan)
+    check("carcontroller excludes CAMERA_SCC from 0x7d0 TX and updates stock CN7 long at 50 Hz",
+          "HyundaiFlags.CANFD_CAMERA_SCC | HyundaiFlags.CAMERA_SCC" in hcc
+          and "long_step = 2 if (self.car_fingerprint == CAR.HYUNDAI_ELANTRA_2024 and not self.enabled) else 5" in hcc)
+    check("interface sets conservative CN7 longitudinal integral tuning (kiV)",
+          "ret.longitudinalTuning.kiV = [0.30, 0.25, 0.15]" in hif)
+
+    sync = read(repo / ".elantra/sync.py")
+    for rel in (
+        "openpilot/selfdrive/controls/controlsd.py",
+        "openpilot/sunnypilot/selfdrive/controls/controlsd_ext.py",
+        "openpilot/selfdrive/controls/radard.py",
+        "openpilot/selfdrive/controls/lib/longitudinal_planner.py",
+        "openpilot/selfdrive/controls/lib/longitudinal_mpc_lib/long_mpc.py",
+        "openpilot/selfdrive/controls/lib/curve_speed.py",
+        "openpilot/selfdrive/controls/lib/accel_boost.py",
+        "openpilot/sunnypilot/selfdrive/controls/lib/stop_hold.py",
+        "openpilot/sunnypilot/selfdrive/controls/lib/speed_limit/speed_limit_resolver.py",
+        "openpilot/sunnypilot/selfdrive/controls/lib/speed_limit/tests/test_speed_limit_resolver.py",
+        "opendbc/car/hyundai/carcontroller.py",
+        "opendbc/sunnypilot/car/hyundai/longitudinal/controller.py",
+    ):
+        check(f"{rel} is registered in sync.py", f'"{rel}"' in sync)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -1238,6 +1373,7 @@ def main() -> int:
         guard_ui_headroom(args.repo.resolve(), opendbc)
         guard_opendbc_pin(args.repo.resolve(), opendbc)
         guard_model_catalog(args.repo.resolve())
+        guard_cn7_longitudinal_and_radar(args.repo.resolve(), opendbc)
 
     print("\n" + "-" * 60)
     if _failures:

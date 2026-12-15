@@ -12,6 +12,7 @@ from openpilot.cereal import log
 from openpilot.common.pid import PIDController
 from openpilot.selfdrive.controls.lib.drive_helpers import CONTROL_N
 from openpilot.selfdrive.modeld.constants import ModelConstants
+from openpilot.sunnypilot.selfdrive.controls.lib.lat_accel_factor_schedule import integrator_min_speed
 
 LAT_PLAN_MIN_IDX = 5
 LATERAL_LAG_MOD = 0.0  # seconds, modifies how far in the future we look ahead for the lateral plan
@@ -50,9 +51,11 @@ def get_lookahead_value(future_vals, current_val):
 
 class LatControlTorqueExtBase:
   def __init__(self, lac_torque, CP, CP_SP, CI):
+    self.CP = CP
     self.model_v2 = None
     self.model_valid = False
     self.lac_torque = lac_torque
+    self._integrator_min_speed = integrator_min_speed(CP.carFingerprint)
 
     self.actual_lateral_jerk: float = 0.0
     self.lateral_jerk_setpoint: float = 0.0
@@ -93,11 +96,19 @@ class LatControlTorqueExtBase:
     # Scaling the lateral acceleration "friction response" could be helpful for some.
     # Increase for a stronger response, decrease for a weaker response.
     self.lat_jerk_friction_factor = 0.4
-    self.lat_accel_friction_factor = 0.7  # in [0, 3], in 0.05 increments. 3 is arbitrary safety limit
+    self._base_lat_accel_friction_factor = 0.7
+    self.lat_accel_friction_factor = self._base_lat_accel_friction_factor  # in [0, 3], in 0.05 increments. 3 is arbitrary safety limit
 
     # precompute time differences between ModelConstants.T_IDXS
     self.t_diffs = np.diff(ModelConstants.T_IDXS)
     self.desired_lat_jerk_time = CP.steerActuatorDelay + LATERAL_LAG_MOD
+
+  @property
+  def is_active(self) -> bool:
+    return bool(getattr(self, "_jerk_aware_enabled", False) or getattr(self, "_nnlc_enabled", False))
+
+  def reset(self) -> None:
+    self._pid.reset()
 
   def update_model_v2(self, model_v2):
     self.model_v2 = model_v2
@@ -117,6 +128,7 @@ class LatControlTorqueExtBase:
     self.lateral_jerk_setpoint = 0.0
     self.lateral_jerk_measurement = 0.0
     self.lookahead_lateral_jerk = 0.0
+    self.lat_accel_friction_factor = self._base_lat_accel_friction_factor
 
     actual_curvature_rate = -VM.calc_curvature(math.radians(CS.steeringRateDeg), CS.vEgo, 0.0)
     self.actual_lateral_jerk = actual_curvature_rate * CS.vEgo ** 2
@@ -129,6 +141,7 @@ class LatControlTorqueExtBase:
       desired_lateral_jerk = (np.interp(self.desired_lat_jerk_time, ModelConstants.T_IDXS,
                               self.model_v2.acceleration.y) - desired_lateral_accel) / self.desired_lat_jerk_time
       self.lookahead_lateral_jerk = get_lookahead_value(predicted_lateral_jerk[LAT_PLAN_MIN_IDX:friction_upper_idx], desired_lateral_jerk)
+      self.lat_accel_friction_factor = self._base_lat_accel_friction_factor
       if self.lookahead_lateral_jerk == 0.0:
         self.actual_lateral_jerk = 0.0
         self.lat_accel_friction_factor = 1.0
@@ -136,7 +149,7 @@ class LatControlTorqueExtBase:
       self.lateral_jerk_measurement = self.lat_jerk_friction_factor * self.actual_lateral_jerk
 
   def update_output_torque(self, CS):
-    freeze_integrator = self._steer_limited_by_safety or CS.steeringPressed or CS.vEgo < 5
+    freeze_integrator = self._steer_limited_by_safety or CS.steeringPressed or CS.vEgo < self._integrator_min_speed
     self._output_torque = self._pid.update(self._pid_log.error,
                                            feedforward=self._ff,
                                            speed=CS.vEgo,

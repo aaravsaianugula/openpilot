@@ -45,6 +45,7 @@ FORK_OPENDBC = "aaravsaianugula/opendbc"
 
 MAIN_BRANCH = "master"
 ROLLBACK_BRANCH = "master-previous"
+OPENPILOT_1_0_SHA = "5df3948e31e94c423a7402d06a19d7c3cf64383d"
 
 # Our opendbc lives on its own master, and that branch is the SOURCE OF TRUTH this rebuild
 # derives next week's delta from -- not a disposable mirror of upstream. It used to be rebuilt
@@ -60,6 +61,7 @@ OPENDBC_ROLLBACK = ROLLBACK_BRANCH
 # than turning up as an unexplained three-way conflict weeks later. Generated files are not
 # listed: they never travel in the delta at all -- see OPENDBC_GENERATED below.
 OPENDBC_DELTA_PATHS = (
+    "opendbc/car/hyundai/carcontroller.py",
     "opendbc/car/hyundai/fingerprints.py",
     "opendbc/car/hyundai/hyundaican.py",
     "opendbc/car/hyundai/interface.py",
@@ -75,6 +77,7 @@ OPENDBC_DELTA_PATHS = (
     "opendbc/safety/modes/hyundai_common.h",
     "opendbc/safety/tests/common.py",
     "opendbc/safety/tests/test_hyundai.py",
+    "opendbc/sunnypilot/car/hyundai/longitudinal/controller.py",
 )
 
 # Files opendbc GENERATES from its own tree, mapped to the generator that writes them. They are
@@ -107,85 +110,21 @@ REQUIRED_IN_DELTA = (
 # stops matching is caught rather than silently reducing coverage.
 PLATFORMS = ("HYUNDAI_ELANTRA_2024", "HYUNDAI_ELANTRA_HEV_2024")
 
-# Overlay files that are entirely ours. Restored wholesale, so they cannot conflict.
-OVERLAY_ADDED = [
-    ".elantra",
-    ".github/workflows/elantra-sync.yaml",
-    "openpilot/selfdrive/ui/sunnypilot/mici/layouts/port_updates.py",
-    "openpilot/selfdrive/ui/sunnypilot/mici/layouts/port_manifest.py",
-    "openpilot/selfdrive/ui/sunnypilot/mici/onroad/steer_headroom.py",
-    "openpilot/selfdrive/ui/sunnypilot/mici/onroad/steer_headroom_bar.py",
-    "openpilot/selfdrive/controls/tests/test_drive_helpers.py",
-    # The CN7 low-speed feedforward gain schedule and its tests. The constants live here rather
-    # than in .elantra/ because .elantra is not a legal Python package name and cannot be imported
-    # at runtime; wholesale restore means they can never be half-merged. Paired with the call site
-    # in OVERLAY_MODIFIED below -- registering one without the other silently reverts the fix.
-    "openpilot/sunnypilot/selfdrive/controls/lib/lat_accel_factor_schedule.py",
-    "openpilot/sunnypilot/selfdrive/controls/lib/tests/test_lat_accel_factor_schedule.py",
-    # The merge that puts models we host into sunnypilot's picker. Paired with fetcher.py
-    # in OVERLAY_MODIFIED below: registering this without the call site leaves a module
-    # nothing imports, and registering the call site without this breaks the fetch outright.
-    "openpilot/sunnypilot/models/elantra_catalog.py",
-    # Temporary openpilot 1.0 driving model pins (Scarab small + Springbock big) until sunnypilot
-    # merges openpilot 1.0. Both blobs live in sunnypilot/sunnypilot-lfs. Drop these five entries
-    # once upstream sunnypilot ships openpilot 1.0 or newer.
+# Temporary openpilot 1.0 driving model pins (Scarab small + Springbock big) until sunnypilot
+# merges openpilot 1.0. Both blobs live in sunnypilot/sunnypilot-lfs. Automatically dropped once
+# upstream sunnypilot reaches openpilot >= 1.0.
+OVERLAY_OPENPILOT_1_0_ADDED = (
     "openpilot/selfdrive/modeld/models/driving_supercombo.onnx",
     "openpilot/selfdrive/modeld/models/big_driving_tinygrad.pkl",
     "openpilot/sunnypilot/models/model_name.py",
     "openpilot/sunnypilot/models/tests/model_hash",
     "openpilot/sunnypilot/models/tests/big_model_hash",
-    # Laptop GPU in place of a chestnut: the comma half (aux-port gadget, client, protocol). The laptop
-    # half is .elantra/laptop_gpu. Paired with its call sites in OVERLAY_MODIFIED below.
-    "openpilot/selfdrive/modeld/laptop.py",
-    "openpilot/selfdrive/modeld/tests/__init__.py",
-    "openpilot/selfdrive/modeld/tests/test_laptop.py",
-]
+)
 
-# Upstream files we modify. Kept deliberately tiny -- this is the only conflict surface in
-# the whole design, so every line here has to earn its place.
-OVERLAY_MODIFIED = [
-    ".gitmodules",
-    "openpilot/common/params_keys.h",
-    "openpilot/system/updated/updated.py",
-    "openpilot/selfdrive/ui/sunnypilot/mici/layouts/settings.py",
-    "openpilot/selfdrive/ui/sunnypilot/mici/onroad/hud_renderer.py",
-    # laptop GPU big model in the UI: active state without a chestnut binary, live model panel, BIG badge onroad
-    "openpilot/selfdrive/ui/ui_state.py",
-    "openpilot/selfdrive/ui/mici/onroad/hud_renderer.py",
-    "openpilot/selfdrive/ui/sunnypilot/model_info.py",
-    "openpilot/selfdrive/ui/sunnypilot/mici/layouts/models.py",
-    # The CN7 lateral-accel schedule in clip_curvature. Paired with the test above in
-    # OVERLAY_ADDED: registering one and not the other is exactly what this list exists to stop.
-    "openpilot/selfdrive/controls/lib/drive_helpers.py",
-    # Two lines: the import, and dividing the feedforward by lat_accel_factor_gain(CS.vEgo). The
-    # schedule itself is in OVERLAY_ADDED above. Without this entry the rebuild keeps the constants
-    # and drops the only line that reads them, which looks like the fix is still installed.
-    "openpilot/sunnypilot/selfdrive/controls/lib/latcontrol_torque_jerk_aware.py",
-    # The low-speed KP cap. One line: the PID is built from the scaled table instead of the stock
-    # one. Unregistered, the rebuild restores the stock 25x low-speed gain and the command goes back
-    # to chattering, with the feedforward schedule still in place and apparently working.
-    "openpilot/sunnypilot/selfdrive/controls/lib/latcontrol_torque_v0.py",
-    # One line: merge_for_source() around response.json(), so models we host ourselves land
-    # in the cache every reader uses. Unregistered, the rebuild restores the stock fetcher
-    # and our models disappear from the Models screen with no error at all.
-    "openpilot/sunnypilot/models/fetcher.py",
-    # Laptop GPU call sites (module in OVERLAY_ADDED above): the laptop counts as a chestnut
-    # (helpers, usb), stock modeld runs the model on it, modeld_v2 skips the chestnut wait.
-    "openpilot/selfdrive/modeld/helpers.py",
-    "openpilot/common/hardware/usb.py",
-    "openpilot/selfdrive/modeld/modeld.py",
-    "openpilot/sunnypilot/modeld_v2/modeld.py",
-    # With a laptop on the aux port every big model runs through stock modeld, and the comma skips
-    # downloading chestnut binaries the laptop cannot use (1.7 GB each on a /data that runs ~90% full).
-    "openpilot/sunnypilot/models/helpers.py",
-    "openpilot/sunnypilot/models/manager.py",
-    # The laptopGpuLagging alert (LaptopGpuLagging param, custom.capnp @26): raised by selfdrived, defined in events.
-    "openpilot/cereal/custom.capnp",
-    "openpilot/selfdrive/selfdrived/selfdrived.py",
-    "openpilot/sunnypilot/selfdrive/selfdrived/events.py",
-    # Temporary openpilot 1.0 carry (commaai/openpilot 56cead8589..5df3948e31) until sunnypilot merges
-    # openpilot 1.0. Drop this block together with the 5 model-pin entries in OVERLAY_ADDED once
-    # upstream sunnypilot syncs commaai/openpilot >= 5df3948e31.
+# Temporary openpilot 1.0 carry (commaai/openpilot 56cead8589..5df3948e31) until sunnypilot merges
+# openpilot 1.0. Automatically dropped together with OVERLAY_OPENPILOT_1_0_ADDED once upstream
+# sunnypilot syncs commaai/openpilot >= 5df3948e31 (COMMA_VERSION >= 1.0).
+OVERLAY_OPENPILOT_1_0_MODIFIED = (
     "RELEASES.md",
     "openpilot/common/version.h",
     "openpilot/selfdrive/controls/lib/desire_helper.py",
@@ -209,6 +148,95 @@ OVERLAY_MODIFIED = [
     "openpilot/system/ui/lib/scroll_panel2.py",
     "openpilot/system/ui/widgets/scroller.py",
     "scripts/lint/check_dependencies.py",
+)
+
+# Overlay files that are entirely ours. Restored wholesale, so they cannot conflict.
+OVERLAY_ADDED = [
+    ".elantra",
+    ".github/workflows/elantra-sync.yaml",
+    "openpilot/selfdrive/ui/sunnypilot/mici/layouts/port_updates.py",
+    "openpilot/selfdrive/ui/sunnypilot/mici/layouts/port_manifest.py",
+    "openpilot/selfdrive/ui/sunnypilot/mici/onroad/steer_headroom.py",
+    "openpilot/selfdrive/ui/sunnypilot/mici/onroad/steer_headroom_bar.py",
+    "openpilot/selfdrive/controls/tests/test_drive_helpers.py",
+    # The CN7 low-speed feedforward gain schedule and its tests. The constants live here rather
+    # than in .elantra/ because .elantra is not a legal Python package name and cannot be imported
+    # at runtime; wholesale restore means they can never be half-merged. Paired with the call site
+    # in OVERLAY_MODIFIED below -- registering one without the other silently reverts the fix.
+    "openpilot/sunnypilot/selfdrive/controls/lib/lat_accel_factor_schedule.py",
+    "openpilot/sunnypilot/selfdrive/controls/lib/tests/test_lat_accel_factor_schedule.py",
+    # The merge that puts models we host into sunnypilot's picker. Paired with fetcher.py
+    # in OVERLAY_MODIFIED below: registering this without the call site leaves a module
+    # nothing imports, and registering the call site without this breaks the fetch outright.
+    "openpilot/sunnypilot/models/elantra_catalog.py",
+    *OVERLAY_OPENPILOT_1_0_ADDED,
+    # Laptop GPU in place of a chestnut: the comma half (aux-port gadget, client, protocol). The laptop
+    # half is .elantra/laptop_gpu. Paired with its call sites in OVERLAY_MODIFIED below.
+    "openpilot/selfdrive/modeld/laptop.py",
+    "openpilot/selfdrive/modeld/tests/__init__.py",
+    "openpilot/selfdrive/modeld/tests/test_laptop.py",
+]
+
+# Upstream files we modify. Kept deliberately tiny -- this is the only conflict surface in
+# the whole design, so every line here has to earn its place.
+OVERLAY_MODIFIED = [
+    ".gitmodules",
+    "openpilot/common/params_keys.h",
+    "openpilot/system/updated/updated.py",
+    "openpilot/selfdrive/ui/sunnypilot/mici/layouts/settings.py",
+    "openpilot/selfdrive/ui/sunnypilot/mici/onroad/hud_renderer.py",
+    # laptop GPU big model in the UI: active state without a chestnut binary, live model panel, BIG badge onroad
+    "openpilot/selfdrive/ui/ui_state.py",
+    "openpilot/selfdrive/ui/mici/onroad/hud_renderer.py",
+    "openpilot/selfdrive/ui/sunnypilot/model_info.py",
+    "openpilot/selfdrive/ui/sunnypilot/mici/layouts/models.py",
+    # The CN7 lateral-accel and city lateral-jerk schedules in clip_curvature. Paired with the test
+    # above in OVERLAY_ADDED: registering one and not the other is exactly what this list stops.
+    "openpilot/selfdrive/controls/lib/drive_helpers.py",
+    # controlsd & controlsd_ext: fix 1-frame carOutput torque phase-lag false safety-limit trigger
+    # at STEER_DELTA_UP=8 and synchronize controlsd lat_delay with LagdToggle.
+    "openpilot/selfdrive/controls/controlsd.py",
+    "openpilot/sunnypilot/selfdrive/controls/controlsd_ext.py",
+    # Default v1 lateral torque controller: CN7 low-speed FF schedule, KP cap, stiction floor,
+    # zero-lag turn-in breakaway, 2.0 m/s integrator floor, PID reset(), and active PID logging.
+    "openpilot/selfdrive/controls/lib/latcontrol_torque.py",
+    # Extension PID base: keeps flat KP=1.0 safe for NNLC, resets PID, restores
+    # lat_accel_friction_factor per frame, and uses 2.0 m/s integrator floor.
+    "openpilot/sunnypilot/selfdrive/controls/lib/latcontrol_torque_ext_base.py",
+    # JerkAware extension: CN7 FF schedule, non-linear latAccelOffset, CN7 KP swap (NNLC-safe).
+    "openpilot/sunnypilot/selfdrive/controls/lib/latcontrol_torque_jerk_aware.py",
+    # Legacy v0 controller: CN7 low-speed KP cap, FF schedule, stiction floor, and integrator floor.
+    "openpilot/sunnypilot/selfdrive/controls/lib/latcontrol_torque_v0.py",
+    # Longitudinal & radar fixes: CAMERA_SCC NaN yRel low-speed lead fallback, launch cruise ramp,
+    # smooth departing-lead MPC launch pull + low-speed A_CHANGE_COST relief, CurveSpeed/AccelBoost
+    # alignment, StopHold debounce, and SpeedLimitResolver clock fix + tests.
+    "openpilot/selfdrive/controls/radard.py",
+    "openpilot/selfdrive/controls/lib/longitudinal_planner.py",
+    "openpilot/selfdrive/controls/lib/longitudinal_mpc_lib/long_mpc.py",
+    "openpilot/selfdrive/controls/lib/curve_speed.py",
+    "openpilot/selfdrive/controls/lib/accel_boost.py",
+    "openpilot/sunnypilot/selfdrive/controls/lib/stop_hold.py",
+    "openpilot/sunnypilot/selfdrive/controls/lib/speed_limit/speed_limit_resolver.py",
+    "openpilot/sunnypilot/selfdrive/controls/lib/speed_limit/tests/test_speed_limit_resolver.py",
+    # One line: merge_for_source() around response.json(), so models we host ourselves land
+    # in the cache every reader uses. Unregistered, the rebuild restores the stock fetcher
+    # and our models disappear from the Models screen with no error at all.
+    "openpilot/sunnypilot/models/fetcher.py",
+    # Laptop GPU call sites (module in OVERLAY_ADDED above): the laptop counts as a chestnut
+    # (helpers, usb), stock modeld runs the model on it, modeld_v2 skips the chestnut wait.
+    "openpilot/selfdrive/modeld/helpers.py",
+    "openpilot/common/hardware/usb.py",
+    "openpilot/selfdrive/modeld/modeld.py",
+    "openpilot/sunnypilot/modeld_v2/modeld.py",
+    # With a laptop on the aux port every big model runs through stock modeld, and the comma skips
+    # downloading chestnut binaries the laptop cannot use (1.7 GB each on a /data that runs ~90% full).
+    "openpilot/sunnypilot/models/helpers.py",
+    "openpilot/sunnypilot/models/manager.py",
+    # The laptopGpuLagging alert (LaptopGpuLagging param, custom.capnp @26): raised by selfdrived, defined in events.
+    "openpilot/cereal/custom.capnp",
+    "openpilot/selfdrive/selfdrived/selfdrived.py",
+    "openpilot/sunnypilot/selfdrive/selfdrived/events.py",
+    *OVERLAY_OPENPILOT_1_0_MODIFIED,
 ]
 
 # Paths that legitimately move between builds without being overlay files. The submodule gitlink
@@ -644,6 +672,17 @@ def assert_overlay_covers_everything(repo: Path, prev_base: str, prev: str) -> l
     return changed
 
 
+def upstream_includes_openpilot_1_0(repo: Path, ref: str) -> bool:
+    """True once upstream sunnypilot includes openpilot >= 1.0 (ancestor check or COMMA_VERSION >= 1.0)."""
+    if run(["git", "merge-base", "--is-ancestor", OPENPILOT_1_0_SHA, ref], cwd=repo, check=False).returncode == 0:
+        return True
+    ver = run(["git", "show", f"{ref}:openpilot/common/version.h"], cwd=repo, check=False)
+    if ver.returncode != 0:
+        return False
+    m = re.search(r'#define\s+COMMA_VERSION\s+"(\d+)\.(\d+)', ver.stdout)
+    return bool(m and int(m.group(1)) >= 1)
+
+
 def build_superproject(repo: Path, target: dict, opendbc_sha: str,
                        dry_run: bool) -> tuple[str, str]:
     log("\n=== superproject ===")
@@ -669,10 +708,16 @@ def build_superproject(repo: Path, target: dict, opendbc_sha: str,
     # had no detector at all.
     assert_overlay_covers_everything(repo, prev_base, prev)
 
+    has_1_0 = upstream_includes_openpilot_1_0(repo, target["sha"])
+    if has_1_0:
+        log("  upstream includes openpilot 1.0 -- dropping temporary 1.0 model pins & carry overlay")
+    added_paths = [p for p in OVERLAY_ADDED if not (has_1_0 and p in OVERLAY_OPENPILOT_1_0_ADDED)]
+    modified_paths = [p for p in OVERLAY_MODIFIED if not (has_1_0 and p in OVERLAY_OPENPILOT_1_0_MODIFIED)]
+
     # The overlay diff is derived from the last build rather than stored as a static patch,
     # so hand edits to the overlay are picked up automatically and there is only ever one
     # source of truth.
-    overlay = run(["git", "diff", "--binary", prev_base, prev, "--"] + OVERLAY_MODIFIED,
+    overlay = run(["git", "diff", "--binary", prev_base, prev, "--"] + modified_paths,
                   cwd=repo).stdout
     if not overlay.strip():
         raise SyncError("the previous build carries no overlay diff against its upstream base. "
@@ -680,12 +725,12 @@ def build_superproject(repo: Path, target: dict, opendbc_sha: str,
     patch = repo.parent / "overlay.patch"
     patch.write_text(overlay, encoding="utf-8", newline="\n")
     log(f"  overlay diff: {len([l for l in overlay.splitlines() if l.startswith('+') and not l.startswith('+++')])} added lines "
-        + f"across {len(OVERLAY_MODIFIED)} files")
+        + f"across {len(modified_paths)} files")
 
     git(["checkout", "-q", "--force", "-B", "sync-work", target["sha"]], repo)
 
     log("  restoring overlay files that are entirely ours")
-    restore_paths(repo, prev, OVERLAY_ADDED)
+    restore_paths(repo, prev, added_paths)
 
     log("  replaying overlay diff (three-way)")
     applied = run(["git", "apply", "-3", str(patch)], cwd=repo, check=False)
@@ -693,7 +738,7 @@ def build_superproject(repo: Path, target: dict, opendbc_sha: str,
         raise SyncError(
             "the overlay no longer applies to upstream master:\n"
             + (applied.stderr or "").strip()
-            + "\n\nUpstream changed one of:\n  " + "\n  ".join(OVERLAY_MODIFIED)
+            + "\n\nUpstream changed one of:\n  " + "\n  ".join(modified_paths)
             + "\n\nNothing published. Resolve by hand, commit to master, then re-run.")
 
     log(f"  pinning opendbc submodule -> {opendbc_sha[:9]}")
@@ -713,6 +758,10 @@ def build_superproject(repo: Path, target: dict, opendbc_sha: str,
         "rollback_branch": ROLLBACK_BRANCH,
         "synced_at_utc": datetime.datetime.now(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
+    if has_1_0:
+        manifest["openpilot_1_0_merged_upstream"] = True
+    elif prev_manifest.get("openpilot_1_0_sha"):
+        manifest["openpilot_1_0_sha"] = prev_manifest["openpilot_1_0_sha"]
     manifest_path = repo / ".elantra/build-manifest.json"
     manifest_path.write_text(json.dumps(manifest, indent=2) + "\n",
                              encoding="utf-8", newline="\n")

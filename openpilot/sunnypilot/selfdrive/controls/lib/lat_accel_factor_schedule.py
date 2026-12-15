@@ -168,3 +168,47 @@ def scaled_kp_interp(speeds, kp_interp, car_fingerprint) -> list:
   if not ff_gain_applies(car_fingerprint):
     return list(kp_interp)
   return [kp * kp_low_speed_scale(float(v)) for v, kp in zip(speeds, kp_interp, strict=True)]
+
+
+# ---------------------------------------------------------------------------------------------
+# Low-speed stiction floor & integrator unfreeze speed for CN7.
+#
+# Measured stiction offset on CN7 is ~50 counts (0.122 normalised at 409) at 3-8.5 m/s versus
+# highway friction ~0.0819 (33.5 counts). Above LEARNER_MIN_VEL (15 m/s) this returns
+# base_friction bit-identically so the highway is untouched.
+LOW_SPEED_FRICTION_BP = [6.0, 10.0, LEARNER_MIN_VEL]  # m/s
+LOW_SPEED_FRICTION_V = [0.12, 0.10, 0.0]              # target friction floor (normalised torque)
+LOW_SPEED_FRICTION_BLEND = 1.0
+
+INTEGRATOR_FREEZE_SPEED_STOCK = 5.0  # m/s
+INTEGRATOR_FREEZE_SPEED_CN7 = 2.0    # m/s (~4.5 mph; allows I-action during intersection turns)
+
+
+def low_speed_friction(v_ego: float, base_friction: float) -> float:
+  """Low-speed stiction floor for CN7; returns base_friction bit-identically at >= 15 m/s or NaN."""
+  if not (v_ego < LOW_SPEED_FRICTION_BP[-1]) or LOW_SPEED_FRICTION_BLEND <= 0.0:
+    return base_friction
+  target = float(np.interp(v_ego, LOW_SPEED_FRICTION_BP, LOW_SPEED_FRICTION_V))
+  if target <= base_friction:
+    return base_friction
+  return base_friction + LOW_SPEED_FRICTION_BLEND * (target - base_friction)
+
+
+def integrator_min_speed(car_fingerprint) -> float:
+  """Minimum speed for lateral integrator updates (2.0 m/s on CN7, stock 5.0 m/s elsewhere)."""
+  return INTEGRATOR_FREEZE_SPEED_CN7 if ff_gain_applies(car_fingerprint) else INTEGRATOR_FREEZE_SPEED_STOCK
+
+
+class _FrictionParamsProxy:
+  __slots__ = ("friction", "latAccelFactor", "latAccelOffset", "steeringAngleDeadzoneDeg")
+
+  def __init__(self, torque_params, friction: float):
+    self.latAccelFactor = torque_params.latAccelFactor
+    self.latAccelOffset = torque_params.latAccelOffset
+    self.friction = friction
+    self.steeringAngleDeadzoneDeg = torque_params.steeringAngleDeadzoneDeg
+
+
+def torque_params_with_friction(torque_params, friction: float):
+  """Return a lightweight read-only view of torque_params with a custom friction value."""
+  return _FrictionParamsProxy(torque_params, friction)

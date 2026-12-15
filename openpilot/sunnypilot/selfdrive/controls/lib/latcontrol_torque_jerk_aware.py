@@ -8,8 +8,14 @@ from opendbc.car.lateral import FRICTION_THRESHOLD
 from opendbc.sunnypilot.car.interfaces import LatControlInputs
 from opendbc.sunnypilot.car.lateral_ext import get_friction as get_friction_in_torque_space
 from openpilot.common.params import Params
+from openpilot.common.pid import PIDController
 
-from openpilot.sunnypilot.selfdrive.controls.lib.lat_accel_factor_schedule import ff_gain_applies, lat_accel_factor_gain
+from openpilot.sunnypilot.selfdrive.controls.lib.lat_accel_factor_schedule import (
+  ff_gain_applies,
+  lat_accel_factor_gain,
+  low_speed_friction,
+  torque_params_with_friction,
+)
 from openpilot.sunnypilot.selfdrive.controls.lib.latcontrol_torque_ext_base import LatControlTorqueExtBase
 
 
@@ -20,6 +26,12 @@ class LatControlTorqueJerkAware(LatControlTorqueExtBase):
     self._jerk_aware_enabled = self.params.get_bool("LateralJerkTorqueController")
     # The low-speed feedforward gain schedule was measured on the CN7 and applies to it only.
     self._low_speed_ff_gain = ff_gain_applies(CP.carFingerprint)
+    # CN7: use speed-scheduled scaled_kp_interp in JerkAware mode, but NEVER when NNLC is enabled
+    # (NNLC already adds low_speed_factor * curvature; swapping KP would cause 16-51x over-gain).
+    if self._jerk_aware_enabled and self._low_speed_ff_gain and not self.params.get_bool("NeuralNetworkLateralControl"):
+      self._pid = PIDController(lac_torque.pid._k_p, lac_torque.pid._k_i,
+                                pos_limit=lac_torque.steer_max, neg_limit=-lac_torque.steer_max,
+                                rate=1 / lac_torque.dt)
 
   def update_limits(self):
     if not self._jerk_aware_enabled:
@@ -47,8 +59,17 @@ class LatControlTorqueJerkAware(LatControlTorqueExtBase):
     self._ff = self.torque_from_lateral_accel_in_torque_space(
       LatControlInputs(gravity_adjusted_lateral_accel, roll_compensation, CS.vEgo, CS.aEgo), self.torque_params, gravity_adjusted=True
     ) / ff_gain
+    self._ff -= self.torque_from_lateral_accel_in_torque_space(
+      LatControlInputs(float(self.torque_params.latAccelOffset), 0.0, CS.vEgo, CS.aEgo),
+      self.torque_params, gravity_adjusted=False,
+    )
 
     friction_input = self.update_friction_input(self._desired_lateral_accel, self._actual_lateral_accel)
-    self._ff += get_friction_in_torque_space(friction_input, self._lateral_accel_deadzone, FRICTION_THRESHOLD, self.torque_params)
+    fric_params = self.torque_params
+    if self._low_speed_ff_gain:
+      eff_friction = low_speed_friction(CS.vEgo, float(self.torque_params.friction))
+      if eff_friction != float(self.torque_params.friction):
+        fric_params = torque_params_with_friction(self.torque_params, eff_friction)
+    self._ff += get_friction_in_torque_space(friction_input, self._lateral_accel_deadzone, FRICTION_THRESHOLD, fric_params)
 
     self.update_output_torque(CS)

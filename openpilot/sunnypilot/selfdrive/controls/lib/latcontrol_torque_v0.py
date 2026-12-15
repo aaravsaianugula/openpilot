@@ -9,7 +9,14 @@ from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.selfdrive.controls.lib.latcontrol import LatControl
 from openpilot.common.pid import PIDController
 
-from openpilot.sunnypilot.selfdrive.controls.lib.lat_accel_factor_schedule import scaled_kp_interp
+from openpilot.sunnypilot.selfdrive.controls.lib.lat_accel_factor_schedule import (
+  ff_gain_applies,
+  integrator_min_speed,
+  lat_accel_factor_gain,
+  low_speed_friction,
+  scaled_kp_interp,
+  torque_params_with_friction,
+)
 from openpilot.sunnypilot.selfdrive.controls.lib.latcontrol_torque_ext import LatControlTorqueExt
 
 # At higher speeds (25+mph) we can assume:
@@ -48,6 +55,8 @@ class LatControlTorque(LatControl):
     # table back unchanged. See lat_accel_factor_schedule.py.
     self.pid = PIDController([INTERP_SPEEDS, scaled_kp_interp(INTERP_SPEEDS, KP_INTERP, CP.carFingerprint)],
                              KI, KD, rate=1/self.dt)
+    self._low_speed_ff_gain = ff_gain_applies(CP.carFingerprint)
+    self._integrator_min_speed = integrator_min_speed(CP.carFingerprint)
     self.update_limits()
     self.steering_angle_deadzone_deg = self.torque_params.steeringAngleDeadzoneDeg
     self.lat_accel_request_buffer_len = int(LAT_ACCEL_REQUEST_BUFFER_SECONDS / self.dt)
@@ -56,6 +65,11 @@ class LatControlTorque(LatControl):
     self.measurement_rate_filter = FirstOrderFilter(0.0, 1 / (2 * np.pi * LP_FILTER_CUTOFF_HZ), self.dt)
 
     self.extension = LatControlTorqueExt(self, CP, CP_SP, CI)
+
+  def reset(self):
+    super().reset()
+    self.pid.reset()
+    self.extension.reset()
 
   def update_torque_parameters(self, latAccelFactor, latAccelOffset, friction):
     self.torque_params.latAccelFactor = latAccelFactor
@@ -100,13 +114,19 @@ class LatControlTorque(LatControl):
 
       # do error correction in lateral acceleration space, convert at end to handle non-linear torque responses correctly
       pid_log.error = float(error)
-      ff = gravity_adjusted_future_lateral_accel
+      ff_gain = lat_accel_factor_gain(CS.vEgo) if self._low_speed_ff_gain else 1.0
+      ff = gravity_adjusted_future_lateral_accel / ff_gain
       # latAccelOffset corrects roll compensation bias from device roll misalignment relative to car roll
       ff -= self.torque_params.latAccelOffset
+      fric_params = self.torque_params
+      if self._low_speed_ff_gain:
+        eff_friction = low_speed_friction(CS.vEgo, float(self.torque_params.friction))
+        if eff_friction != float(self.torque_params.friction):
+          fric_params = torque_params_with_friction(self.torque_params, eff_friction)
       # TODO jerk is weighted by lat_delay for legacy reasons, but should be made independent of it
-      ff += get_friction(error, lateral_accel_deadzone, FRICTION_THRESHOLD, self.torque_params)
+      ff += get_friction(error, lateral_accel_deadzone, FRICTION_THRESHOLD, fric_params)
 
-      freeze_integrator = steer_limited_by_safety or CS.steeringPressed or CS.vEgo < 5
+      freeze_integrator = steer_limited_by_safety or CS.steeringPressed or CS.vEgo < self._integrator_min_speed
       output_lataccel = self.pid.update(pid_log.error,
                                        -measurement_rate,
                                         feedforward=ff,
@@ -120,11 +140,12 @@ class LatControlTorque(LatControl):
                                                      future_desired_lateral_accel, measurement, lateral_accel_deadzone, gravity_adjusted_future_lateral_accel,
                                                      desired_curvature, measured_curvature, steer_limited_by_safety, output_torque)
 
+      active_pid = self.extension._pid if self.extension.is_active else self.pid
       pid_log.active = True
-      pid_log.p = float(self.pid.p)
-      pid_log.i = float(self.pid.i)
-      pid_log.d = float(self.pid.d)
-      pid_log.f = float(self.pid.f)
+      pid_log.p = float(active_pid.p)
+      pid_log.i = float(active_pid.i)
+      pid_log.d = float(active_pid.d)
+      pid_log.f = float(active_pid.f)
       pid_log.output = float(-output_torque) # TODO: log lat accel?
       pid_log.actualLateralAccel = float(measurement)
       pid_log.desiredLateralAccel = float(setpoint)

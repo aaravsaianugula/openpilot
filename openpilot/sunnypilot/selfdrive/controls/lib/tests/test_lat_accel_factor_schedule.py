@@ -455,8 +455,31 @@ def test_counts_cannot_exceed_the_eps_ceiling():
 def test_pid_limits_stay_in_torque_space():
   controller, VM, _ = _make_controller()
   _drive(controller, VM, 6.0, 0.02, frames=3)
-  assert abs(controller.pid.pos_limit) <= 1.0
-  assert abs(controller.pid.neg_limit) <= 1.0
+  assert abs(controller.extension._pid.pos_limit) <= 1.0
+  assert abs(controller.extension._pid.neg_limit) <= 1.0
+
+
+def test_v1_controller_applies_cn7_schedule_and_resets():
+  from openpilot.selfdrive.controls.lib.latcontrol_torque import LatControlTorque as LatControlTorqueV1
+
+  params = Params()
+  params.put_bool("EnforceTorqueControl", False)
+  params.put_bool("LateralJerkTorqueController", False)
+  params.put_bool("NeuralNetworkLateralControl", False)
+
+  car_interface = interfaces[CN7]
+  CP = car_interface.get_non_essential_params(CN7)
+  CP_SP = car_interface.get_non_essential_params_sp(CP, CN7)
+  CI = car_interface(CP, CP_SP)
+  VM = VehicleModel(CP)
+  ctrl = LatControlTorqueV1(CP.as_reader(), convert_to_capnp(CP_SP).as_reader(), CI, DT_CTRL)
+
+  ctrl.pid.speed = 3.0
+  assert ctrl.pid.k_p < float(np.interp(3.0, INTERP_SPEEDS, KP_INTERP))
+  _drive(ctrl, VM, 3.0, 0.015, frames=30, lat_delay=0.1)
+  assert abs(ctrl.pid.i) > 0.0, "CN7 integrator should be active at 3.0 m/s"
+  ctrl.reset()
+  assert ctrl.pid.i == 0.0 and ctrl.extension._pid.i == 0.0
 
 
 if __name__ == "__main__":
