@@ -120,6 +120,7 @@ jobs:
       - name: Sync
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GIT_LFS_SKIP_SMUDGE: "1"
           OPENDBC_PUSH_URL: git@opendbc.github.com:aaravsaianugula/opendbc.git
           OPENPILOT_PUSH_URL: git@openpilot.github.com:aaravsaianugula/openpilot.git
         run: |

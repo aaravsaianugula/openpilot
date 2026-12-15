@@ -279,7 +279,8 @@ def log(msg: str) -> None:
 
 def run(args: list[str], cwd: Path | None = None, check: bool = True,
         capture: bool = True) -> subprocess.CompletedProcess:
-    proc = subprocess.run(args, cwd=cwd, text=True,
+    env = dict(os.environ, GIT_LFS_SKIP_SMUDGE="1")
+    proc = subprocess.run(args, cwd=cwd, env=env, text=True,
                           capture_output=capture, encoding="utf-8", errors="replace")
     if check and proc.returncode != 0:
         detail = ((proc.stderr or "") + (proc.stdout or "")).strip()
@@ -684,12 +685,18 @@ def upstream_includes_openpilot_1_0(repo: Path, ref: str) -> bool:
 
 
 def build_superproject(repo: Path, target: dict, opendbc_sha: str,
-                       dry_run: bool) -> tuple[str, str]:
+                       dry_run: bool, pinned_ref: bool = False) -> tuple[str, str]:
     log("\n=== superproject ===")
     prev, prev_manifest = previous_build(repo)
     prev_base = prev_manifest["sunnypilot_upstream_sha"]
     log(f"  previous build {prev[:9]} was built from upstream {prev_base[:9]}")
     log(f"  target upstream {target['sha'][:9]} ({target['date'][:10]})")
+
+    if not pinned_ref and target["sha"] != prev_base:
+        if run(["git", "merge-base", "--is-ancestor", target["sha"], prev_base],
+               cwd=repo, check=False).returncode == 0:
+            log(f"  target {target['sha'][:9]} is an ancestor of current upstream {prev_base[:9]}; refusing to downgrade")
+            target = dict(target, sha=prev_base)
 
     # opendbc moves on its own schedule, and local-extras.patch (your car's firmware) lands
     # there too -- so an unchanged upstream commit is not on its own a reason to skip.
@@ -806,6 +813,7 @@ def open_issue(title: str, body: str) -> None:
 # --- entrypoint ---------------------------------------------------------------------------
 
 def main() -> int:
+    os.environ["GIT_LFS_SKIP_SMUDGE"] = "1"
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--dry-run", action="store_true", help="build and validate, publish nothing")
@@ -861,7 +869,7 @@ def main() -> int:
         git(["fetch", "-q", "--filter=blob:none", "upstream", MAIN_BRANCH], repo)
         git(["fetch", "-q", "--filter=blob:none", "fork", MAIN_BRANCH], repo)
 
-        new, prev = build_superproject(repo, target, opendbc_sha, args.dry_run)
+        new, prev = build_superproject(repo, target, opendbc_sha, args.dry_run, pinned_ref=bool(args.ref))
         if not prev:
             return 0
 
@@ -936,9 +944,10 @@ def main() -> int:
 
     except SyncError as e:
         log(f"\nSYNC ABORTED\n{e}")
-        open_issue("Elantra sync aborted", f"```\n{e}\n```\n\n"
-                   + f"`{MAIN_BRANCH}` was left untouched. The car keeps running the last "
-                   + "published build.")
+        if not args.dry_run:
+            open_issue("Elantra sync aborted", f"```\n{e}\n```\n\n"
+                       + f"`{MAIN_BRANCH}` was left untouched. The car keeps running the last "
+                       + "published build.")
         return 1
     finally:
         if tmp:
