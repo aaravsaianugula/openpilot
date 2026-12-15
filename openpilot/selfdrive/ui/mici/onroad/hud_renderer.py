@@ -4,7 +4,7 @@ import raylib_nb as rl
 from dataclasses import dataclass
 from openpilot.common.constants import CV
 from openpilot.selfdrive.ui.mici.onroad import DIMMED_ICON_ALPHA, glow_highlight_texture
-from openpilot.selfdrive.ui.mici.onroad.confidence_ball import SHADOW_OFFSET, SHADOW_SIGMA
+from openpilot.selfdrive.ui.mici.onroad.confidence_ball import SHADOW_ALPHA, SHADOW_OFFSET, SHADOW_SIGMA
 from openpilot.selfdrive.ui.mici.onroad.status import StatusFade, lerp_color
 from openpilot.selfdrive.ui.mici.onroad.torque_bar import TorqueBar
 from openpilot.selfdrive.ui.ui_state import ui_state, UIStatus, ChestnutState
@@ -79,7 +79,7 @@ def _draw_text(font: rl.Font, text: str, pos: rl.Vector2, size: int, alpha: floa
   h, w = shadow.shape
   rl.cpu.target_raylib()
   rl.cpu.blit(shadow, w, h, w, True, rl.Rectangle(0, 0, w, h), rl.Rectangle(pos.x - SHADOW_PAD, pos.y - SHADOW_PAD + SHADOW_OFFSET, w, h),
-              rl.Vector2(0, 0), 0.0, rl.Color(0, 0, 0, int(255 * alpha)), True)
+              rl.Vector2(0, 0), 0.0, rl.Color(0, 0, 0, int(255 * SHADOW_ALPHA * alpha)), True)
   rl.draw_text_ex(font, text, pos, size, 0, rl.Color(255, 255, 255, int(255 * 0.9 * alpha)))
 
 
@@ -205,13 +205,19 @@ class HudRenderer(Widget):
     if icon is not self._chestnut_icon:
       self._chestnut_fade_time = rl.get_time()
       self._chestnut_icon = icon
-    visible = loading or rl.get_time() - self._chestnut_fade_time < SET_SPEED_PERSISTENCE
+    active = ui_state.chestnut_state == ChestnutState.ACTIVE
+    visible = loading or active or rl.get_time() - self._chestnut_fade_time < SET_SPEED_PERSISTENCE  # big model driving: always shown
     alpha = self._chestnut_alpha_filter.update(visible)
     if alpha < 1e-2:
       return
 
     pos = rl.Vector2(rect.x + 14, rect.y + rect.height - 10 - icon.height)
     rl.draw_texture_ex(icon, pos, 0.0, 1.0, rl.Color(255, 255, 255, int(255 * opacity * alpha)))
+    if active:
+      label = tr("BIG")
+      size = measure_text_cached(self._font_bold, label, 36)
+      rl.draw_text_ex(self._font_bold, label, rl.Vector2(pos.x + (icon.width - size.x) / 2, pos.y - size.y - 2), 36, 0,
+                      rl.Color(80, 220, 100, int(255 * alpha)))
 
   def _draw_steering_wheel(self, rect: rl.Rectangle) -> None:
     engaged = self._status.weight(UIStatus.ENGAGED) + self._status.weight(UIStatus.LAT_ONLY)

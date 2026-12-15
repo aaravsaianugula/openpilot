@@ -1,0 +1,18 @@
+{
+  "sunnypilot_upstream_sha": "3c60e59e061500e6049ccf6206a33381a1a84e18",
+  "sunnypilot_upstream_date": "2026-12-14",
+  "sunnypilot_upstream_subject": "bump opendbc and update CARS.md",
+  "openpilot_1_0_sha": "5df3948e31e94c423a7402d06a19d7c3cf64383d",
+  "upstream_ci_conclusion": "success",
+  "upstream_ci_checked": 25,
+  "upstream_ci_url": "https://github.com/sunnypilot/sunnypilot/commit/3c60e59e061500e6049ccf6206a33381a1a84e18/checks",
+  "opendbc_sha": "2acc81f0be0cdea91f3a1ef5fad4520d1216ae0c",
+  "opendbc_repo": "aaravsaianugula/opendbc",
+  "elantra_platforms": [
+    "HYUNDAI_ELANTRA_2024",
+    "HYUNDAI_ELANTRA_HEV_2024"
+  ],
+  "previous_master_sha": "ad2b1ea6eb4fc8a61c4d29ab0b293fdb67958769",
+  "rollback_branch": "master-previous",
+  "synced_at_utc": "2026-12-15T19:50:00Z"
+}

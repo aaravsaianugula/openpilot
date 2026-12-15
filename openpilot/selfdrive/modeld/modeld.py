@@ -45,6 +45,7 @@ from openpilot.selfdrive.modeld.parse_model_outputs import Parser
 from openpilot.selfdrive.modeld.fill_model_msg import fill_model_msg, fill_driving_model_data, fill_pose_msg, PublishState
 from openpilot.selfdrive.modeld.constants import ModelConstants, Plan
 from openpilot.selfdrive.modeld.helpers import MODELS_DIR, chestnut_present, chestnut_compiled, modeld_pkl_path, load_oob, wait_for_chestnut
+from openpilot.selfdrive.modeld import laptop
 from openpilot.sunnypilot.livedelay.helpers import get_lat_delay
 from openpilot.sunnypilot.modeld_v2.modeld_base import ModelStateBase
 from openpilot.sunnypilot.selfdrive.controls.lib.relc import RoadEdgeLaneChangeController
@@ -176,9 +177,6 @@ class ModelState(ModelStateBase):
     self.run_model = jits['run']
     self.run_model.captured._linear = lower_and_compile(self.run_model.captured._linear)
     self.outputs = {name: Tensor(np.zeros(shape, dtype=dtype), device=device).realize() for name, (shape, dtype, device) in jits['output_specs'].items()}
-    for name, next_name in self.state_pairs.items():
-      state = self.input_queues[name]
-      self.outputs[next_name] = input_view(state._buffer(), self.input_shapes[name][0], state.dtype, 0)
     self.copy_outputs = compile_copy(self.outputs['outputs'].to('CPU'))
     self.parser = Parser()
 
@@ -230,6 +228,8 @@ class ModelState(ModelStateBase):
     model_output = self.copy_outputs().numpy()[0]
     if self.chestnut and not np.all(np.isfinite(model_output)):
       raise RuntimeError("model output not finite")
+    for name, next_name in self.state_pairs.items():
+      self.input_queues[name], self.outputs[next_name] = self.outputs[next_name], self.input_queues[name]
     outputs_dict = self.parser.parse_outputs(self.slice_outputs(model_output, self.output_slices))
 
     if SEND_RAW_PRED:
@@ -250,8 +250,9 @@ class ModelState(ModelStateBase):
 def main(demo=False):
   cloudlog.warning("modeld init")
 
-  # a cable is a chestnut on its way, unless a USB host is on it
-  CHESTNUT = chestnut_compiled() and (chestnut_present() or (cable_connected() and not usb_host_connected()))
+  # a cable is a chestnut on its way, unless a USB host (or laptop GPU) is on it
+  LAPTOP = laptop.link_up()
+  CHESTNUT = not LAPTOP and chestnut_compiled() and (chestnut_present() or (cable_connected() and not usb_host_connected()))
   if CHESTNUT:
     from tinygrad.runtime.ops_amd import AMDDevice
     AMDDevice.wait_timeout_ms = 3000
@@ -317,6 +318,21 @@ def main(demo=False):
     model = small_model
   assert model is not None
   params.put_bool("ChestnutLoading", False)
+
+  # Laptop GPU plugged in after startup: probe the link, connect off-thread, swap at a frame boundary.
+  # Never re-promoted after a fallback: once the laptop (or a chestnut) has failed, the small model drives to the end of the drive.
+  laptop_probe_ok = not CHESTNUT and small_model is not None
+  laptop_next_probe = time.monotonic() + (0. if LAPTOP else 5.)  # linked at start: connect off-thread now, the small model drives meanwhile
+  laptop_conn: list = []  # [(sock, hello)] or [None] from the connect thread
+  laptop_thread: threading.Thread | None = None
+  laptop_lagging = False
+
+  def laptop_connect():
+    try:
+      laptop_conn.append(laptop.connect())
+    except Exception:
+      cloudlog.exception("laptop gpu connect failed")
+      laptop_conn.append(None)
   cloudlog.warning(f"models loaded in {time.monotonic() - st:.1f}s, modeld starting")
 
   config_realtime_process(7, 54)
@@ -437,6 +453,28 @@ def main(demo=False):
       'action_t': np.array([lat_action_t, long_action_t], dtype=np.float32),
     }
 
+    if laptop_probe_ok and model is small_model and not sm['carControl'].latActive:  # never swap models mid-steer
+      try:
+        if laptop_thread is None and time.monotonic() >= laptop_next_probe:
+          laptop_next_probe = time.monotonic() + 5.
+          if laptop.link_up():
+            laptop_thread = threading.Thread(target=laptop_connect, daemon=True)
+            laptop_thread.start()
+        elif laptop_conn:
+          conn = laptop_conn.pop()
+          laptop_thread = None
+          laptop_next_probe = time.monotonic() + 30.  # after a failed load, don't hammer the laptop
+          if conn is not None:
+            try:
+              model = laptop.LaptopModel(small_model, *conn)
+              params.put_bool("ChestnutActive", True)
+              cloudlog.warning(f"laptop gpu: {conn[1]['model']} on {conn[1]['dev']}")
+            except Exception:
+              conn[0].close()
+              cloudlog.exception("laptop gpu setup failed")
+      except Exception:
+        cloudlog.exception("laptop gpu probe failed")
+
     mt1 = time.perf_counter()
     try:
       send_chestnut = (chestnut_state is not None and
@@ -449,14 +487,23 @@ def main(demo=False):
       cloudlog.exception("big model failed, fall back to small")
       params.put_bool("ChestnutActive", False)
       assert small_model is not None
+      model_output = None
+      if isinstance(model, laptop.LaptopModel):
+        model.sock.close()
+        model_output = model.standby  # the small model ran this frame alongside the laptop: no frame lost, its state warm
       model = small_model
       assert model is not None
+      laptop_probe_ok = False
       if chestnut_state is not None:
         chestnut_state.big = False
       run_count = 0
-      model_output = None
     mt2 = time.perf_counter()
     model_execution_time = mt2 - mt1
+
+    lagging = isinstance(model, laptop.LaptopModel) and model.lagging
+    if lagging != laptop_lagging:
+      laptop_lagging = lagging
+      params.put_bool("LaptopGpuLagging", lagging)
 
     if model_output is not None:
       modelv2_send = messaging.new_message('modelV2')
