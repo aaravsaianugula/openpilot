@@ -31,22 +31,35 @@ Add-Type -Name P -Namespace LG -MemberDefinition @'
 '@
 $bestPerf = [guid]"ded574b5-45a0-4f42-8737-46345c09c238"  # Balanced is 00000000-0000-0000-0000-000000000000
 
-function Get-Ac($sub, $name) {  # AC index of a power setting in the active scheme (/qh: lid action is hidden), or $null when this machine lacks it
-  $m = powercfg /qh SCHEME_CURRENT $sub $name | Select-String "Current AC Power Setting Index: 0x([0-9a-f]+)"
+function Get-Pwr($sub, $name, $kind) {  # AC or DC index of a power setting in the active scheme (/qh: lid action is hidden), or $null when this machine lacks it
+  $m = powercfg /qh SCHEME_CURRENT $sub $name | Select-String "Current $kind Power Setting Index: 0x([0-9a-f]+)"
   if ($m) { [Convert]::ToInt32($m.Matches[0].Groups[1].Value, 16) }
 }
-function Set-Ac($sub, $name, $v) { if ($v -is [int] -or $v -is [long]) { powercfg /setacvalueindex SCHEME_CURRENT $sub $name $v } }
+function Set-Pwr($sub, $name, $kind, $v) {
+  if ($v -is [int] -or $v -is [long]) {
+    $cmd = if ($kind -eq "DC") { "/setdcvalueindex" } else { "/setacvalueindex" }
+    powercfg $cmd SCHEME_CURRENT $sub $name $v
+  }
+}
 
 function Enter-Linked {
   if (-not (Test-Path $saved)) {  # a crash mid-link must not overwrite the originals with the linked values
     $g = [guid]::Empty; [void][LG.P]::PowerGetActualOverlayScheme([ref]$g)
-    @{ lid = Get-Ac SUB_BUTTONS LIDACTION; standby = Get-Ac SUB_SLEEP STANDBYIDLE; hibernate = Get-Ac SUB_SLEEP HIBERNATEIDLE; overlay = "$g"
-       boost = Get-Ac SUB_PROCESSOR PERFBOOSTMODE } | ConvertTo-Json | Set-Content $saved
+    @{ lid = Get-Pwr SUB_BUTTONS LIDACTION AC; lid_dc = Get-Pwr SUB_BUTTONS LIDACTION DC
+       standby = Get-Pwr SUB_SLEEP STANDBYIDLE AC; standby_dc = Get-Pwr SUB_SLEEP STANDBYIDLE DC
+       hibernate = Get-Pwr SUB_SLEEP HIBERNATEIDLE AC; hibernate_dc = Get-Pwr SUB_SLEEP HIBERNATEIDLE DC
+       video = Get-Pwr SUB_VIDEO VIDEOIDLE AC; video_dc = Get-Pwr SUB_VIDEO VIDEOIDLE DC
+       boost = Get-Pwr SUB_PROCESSOR PERFBOOSTMODE AC; boost_dc = Get-Pwr SUB_PROCESSOR PERFBOOSTMODE DC
+       overlay = "$g" } | ConvertTo-Json | Set-Content $saved
   }
-  Set-Ac SUB_BUTTONS LIDACTION 0; Set-Ac SUB_SLEEP STANDBYIDLE 0; Set-Ac SUB_SLEEP HIBERNATEIDLE 0
-  # CPU boost off: CPU boost + GPU + battery charging overdraw the supply and the EC throttles the whole CPU to ~400 MHz for
-  # seconds (PROCHOT), which starves the GPU (75-500 ms frames); the CPU only feeds the GPU, base clock is plenty
-  Set-Ac SUB_PROCESSOR PERFBOOSTMODE 0
+  foreach ($k in "AC", "DC") {
+    Set-Pwr SUB_BUTTONS LIDACTION $k 0; Set-Pwr SUB_SLEEP STANDBYIDLE $k 0; Set-Pwr SUB_SLEEP HIBERNATEIDLE $k 0
+    # Display timeout triggers Modern Standby (S0ix) even with ES_SYSTEM_REQUIRED; disable while linked (lid still blanks backlight)
+    Set-Pwr SUB_VIDEO VIDEOIDLE $k 0
+    # CPU boost off: CPU boost + GPU + battery charging overdraw the supply and the EC throttles the whole CPU to ~400 MHz for
+    # seconds (PROCHOT), which starves the GPU (75-500 ms frames); the CPU only feeds the GPU, base clock is plenty
+    Set-Pwr SUB_PROCESSOR PERFBOOSTMODE $k 0
+  }
   powercfg /setactive SCHEME_CURRENT
   [void][LG.P]::PowerSetActiveOverlayScheme([ref]$bestPerf)
   & $python $nvdrs apply
@@ -55,8 +68,11 @@ function Exit-Linked {
   [void][LG.P]::SetThreadExecutionState([uint32]2147483648)  # ES_CONTINUOUS alone: drop the keep-awake
   if (Test-Path $saved) {
     $s = Get-Content $saved -Raw | ConvertFrom-Json
-    Set-Ac SUB_BUTTONS LIDACTION $s.lid; Set-Ac SUB_SLEEP STANDBYIDLE $s.standby; Set-Ac SUB_SLEEP HIBERNATEIDLE $s.hibernate
-    Set-Ac SUB_PROCESSOR PERFBOOSTMODE $s.boost
+    Set-Pwr SUB_BUTTONS LIDACTION AC $s.lid; Set-Pwr SUB_BUTTONS LIDACTION DC $s.lid_dc
+    Set-Pwr SUB_SLEEP STANDBYIDLE AC $s.standby; Set-Pwr SUB_SLEEP STANDBYIDLE DC $s.standby_dc
+    Set-Pwr SUB_SLEEP HIBERNATEIDLE AC $s.hibernate; Set-Pwr SUB_SLEEP HIBERNATEIDLE DC $s.hibernate_dc
+    Set-Pwr SUB_VIDEO VIDEOIDLE AC $s.video; Set-Pwr SUB_VIDEO VIDEOIDLE DC $s.video_dc
+    Set-Pwr SUB_PROCESSOR PERFBOOSTMODE AC $s.boost; Set-Pwr SUB_PROCESSOR PERFBOOSTMODE DC $s.boost_dc
     powercfg /setactive SCHEME_CURRENT
     $g = [guid]$s.overlay; [void][LG.P]::PowerSetActiveOverlayScheme([ref]$g)
     Remove-Item $saved
@@ -84,7 +100,7 @@ while ($true) {
   if ($a) {
     Set-LinkGuid $a
     if (-not $linked) { Enter-Linked; $linked = $true }
-    [void][LG.P]::SetThreadExecutionState([uint32]2147483649)  # ES_CONTINUOUS | ES_SYSTEM_REQUIRED, held by this thread while it lives
+    [void][LG.P]::SetThreadExecutionState([uint32]2147483651)  # ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED (blocks S0ix Modern Standby)
   } elseif ($linked) { Exit-Linked; $linked = $false }
   if ($null -eq $proc -or $proc.HasExited) {
     foreach ($f in "log", "err") { Move-Item "$root\server.$f" "$root\server.prev.$f" -Force -ErrorAction SilentlyContinue }  # keep the crashed run's log

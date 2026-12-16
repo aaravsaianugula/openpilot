@@ -100,7 +100,29 @@ def main():
     pass
   check_offline_resolve()
   check_link_bench_stats()
+  check_reconnect_policy()
   print("laptop gpu protocol: ok")
+
+
+def check_reconnect_policy():
+  assert link.MAX_FAILURES >= 2 and link.RECOVERY_FRAMES >= 200 and link.RETRY_BACKOFF_S > 0
+  # UsbConn recovers cleanly after close() via reset() + handshake(), matching modeld auto-reconnect
+  import json
+  import os
+  import struct
+  to_laptop, from_laptop = os.pipe(), os.pipe()
+  conn = link.UsbConn(to_laptop[1], from_laptop[0])
+  conn.close()
+  def laptop_side():
+    head = os.read(to_laptop[0], 8)
+    assert head[:4] == link.MAGIC
+    req = json.loads(os.read(to_laptop[0], struct.unpack("<I", head[4:])[0]))
+    data = json.dumps({"ok": True, "nonce": req["nonce"]}).encode()
+    os.write(from_laptop[1], link.MAGIC + struct.pack("<I", len(data)) + data)
+  t = threading.Thread(target=laptop_side, daemon=True)
+  t.start()
+  assert link.handshake(conn.reset(), "ref", "name")["ok"]
+  t.join(2)
 
 
 def check_offline_resolve():

@@ -38,6 +38,9 @@ LAG_MEAN = 0.045  # rolling-mean round trip above this warns the driver
 LAG_FRAME = 0.05  # this many frames in a row above it fall back
 LAG_FRAMES = 3
 LAG_WINDOW = 20  # frames, 1 s at 20 Hz
+MAX_FAILURES = 5  # stay on small model after this many failures without a clean recovery window
+RECOVERY_FRAMES = 1200  # 60 s at 20 Hz of clean frames resets the failure counter
+RETRY_BACKOFF_S = 15.  # backoff per consecutive failure: 15 s, 30 s, 45 s, 60 s
 FEED = ("new_img", "desire", "traffic_convention", "action_t")  # what this modeld fills each frame
 ALIGN = 128  # the laptop GPU reads each input in place, so each starts aligned
 

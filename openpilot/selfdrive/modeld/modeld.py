@@ -320,13 +320,13 @@ def main(demo=False):
   assert model is not None
   params.put_bool("ChestnutLoading", False)
 
-  # Laptop GPU plugged in after startup: probe the link, connect off-thread, swap at a frame boundary.
-  # Never re-promoted after a fallback: once the laptop (or a chestnut) has failed, the small model drives to the end of the drive.
+  # Laptop GPU plugged in after startup (or recovering from a transient glitch): probe off-thread, swap only when not steering.
   laptop_probe_ok = not CHESTNUT and small_model is not None
   laptop_next_probe = time.monotonic() + (0. if LAPTOP else 5.)  # linked at start: connect off-thread now, the small model drives meanwhile
   laptop_conn: list = []  # [(sock, hello)] or [None] from the connect thread
   laptop_thread: threading.Thread | None = None
   laptop_lagging = False
+  laptop_failures = 0
 
   def laptop_connect():
     try:
@@ -484,6 +484,8 @@ def main(demo=False):
       send_chestnut = (chestnut_state is not None and
                        run_count % round(ModelConstants.MODEL_RUN_FREQ / SERVICE_LIST['chestnutGpuState'].frequency) == 0)
       model_output = model.run(bufs, transforms, inputs, chestnut_state.send if send_chestnut else None)
+      if isinstance(model, laptop.LaptopModel) and model.seq >= laptop.RECOVERY_FRAMES and laptop_failures:
+        laptop_failures = 0
     except Exception:
       if not model.chestnut:
         raise
@@ -492,12 +494,23 @@ def main(demo=False):
       params.put_bool("ChestnutActive", False)
       assert small_model is not None
       model_output = None
-      if isinstance(model, laptop.LaptopModel):
+      is_laptop = isinstance(model, laptop.LaptopModel)
+      if is_laptop:
         model.sock.close()
         model_output = model.standby  # the small model ran this frame alongside the laptop: no frame lost, its state warm
       model = small_model
       assert model is not None
-      laptop_probe_ok = False
+      if is_laptop:
+        laptop_failures += 1
+        if laptop_failures >= laptop.MAX_FAILURES:
+          laptop_probe_ok = False
+          cloudlog.warning(f"laptop gpu failed {laptop_failures} times, staying on small model")
+        else:
+          delay = laptop.RETRY_BACKOFF_S * laptop_failures
+          laptop_next_probe = time.monotonic() + delay
+          cloudlog.warning(f"laptop gpu retry {laptop_failures}/{laptop.MAX_FAILURES - 1} in {delay:.0f}s")
+      else:
+        laptop_probe_ok = False
       if chestnut_state is not None:
         chestnut_state.big = False
       run_count = 0

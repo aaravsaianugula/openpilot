@@ -25,7 +25,11 @@ Get-NetFirewallRule -Name LaptopGpu, LaptopGpuSsh -ErrorAction SilentlyContinue 
 Add-Type -Name S -Namespace LGS -MemberDefinition '[DllImport("powrprof.dll")] public static extern uint PowerGetActualOverlayScheme(out Guid g);'
 $g = [guid]::Empty; [void][LGS.S]::PowerGetActualOverlayScheme([ref]$g)
 "linked power settings applied: $(Test-Path "$root\power_saved.json"), overlay $g (ded574b5-... = Best performance)"
-powercfg /qh SCHEME_CURRENT SUB_BUTTONS LIDACTION | Select-String "Current AC Power Setting Index"
+foreach ($p in @("SUB_BUTTONS LIDACTION", "SUB_SLEEP STANDBYIDLE", "SUB_VIDEO VIDEOIDLE", "SUB_PROCESSOR PERFBOOSTMODE")) {
+  $sub, $name = $p -split ' '
+  $vals = (powercfg /qh SCHEME_CURRENT $sub $name | Select-String "Current (AC|DC) Power Setting Index: 0x[0-9a-f]+" | ForEach-Object { $_.Line.Trim() }) -join '; '
+  "$name`: $vals"
+}
 "== gpu"
 nvidia-smi --query-gpu=name,pstate,utilization.gpu,power.draw,power.limit,clocks.sm,temperature.gpu,memory.used,memory.total --format=csv,noheader
 "== models (gate passed)"

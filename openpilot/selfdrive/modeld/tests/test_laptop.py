@@ -258,6 +258,26 @@ def test_slow_comma_model_does_not_count_as_laptop_lag():
   assert m.watchdog.slow == 0
 
 
+def test_reconnect_constants_and_reset_handshake():
+  """After a timeout closes a session, UsbConn.reset() + handshake() starts a fresh session cleanly."""
+  import json
+  import os
+  import struct
+  assert laptop.MAX_FAILURES >= 2 and laptop.RECOVERY_FRAMES >= 200 and laptop.RETRY_BACKOFF_S > 0
+  conn, rd, wr = TestUsbLink.pipes()
+  conn.close()
+  def laptop_side():
+    head = os.read(rd, 8)
+    assert head[:4] == laptop.MAGIC
+    req = json.loads(os.read(rd, struct.unpack("<I", head[4:])[0]))
+    data = json.dumps({"ok": True, "nonce": req["nonce"]}).encode()
+    os.write(wr, b"late_reply" + laptop.MAGIC + struct.pack("<I", len(data)) + data)
+  t = threading.Thread(target=laptop_side, daemon=True)
+  t.start()
+  assert laptop.handshake(conn.reset(), "ref", "name")["ok"]
+  t.join(2)
+
+
 def test_standby_swaps_recurrent_state_buffers():
   """openpilot 1.0 (#39534) swaps input_queues[k] with outputs[next_k] after each run_model call."""
   m = make_model(serve())
