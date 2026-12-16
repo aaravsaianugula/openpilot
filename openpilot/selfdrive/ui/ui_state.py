@@ -251,7 +251,8 @@ class UIState(UIStateSP):
       big_now = model_seen and self.sm.alive["modelV2"] and self.sm["modelV2"].big
       self.chestnut_state = (ChestnutState.FAILED if self.chestnut_active is False else
                              ChestnutState.ACTIVE if self.chestnut_active and big_now else ChestnutState.LOADING)
-    elif not self.chestnut_present:
+    elif not self.chestnut_present or (not detected and not self.chestnut_compiled and self.chestnut_active is None):
+      self.chestnut_present = False
       self.chestnut_state = ChestnutState.DISCONNECTED
     elif not self.chestnut_compiled:
       self.chestnut_state = ChestnutState.UNCOMPILED

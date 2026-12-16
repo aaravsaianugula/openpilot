@@ -11,6 +11,7 @@ mangles, upstream fix 550eef0c "f_ncm: Fix NTP-32 support". No IP link, so no ss
 
 Top-level imports are stdlib + numpy only: the laptop server imports the protocol from here.
 """
+import errno
 import json
 import os
 import queue
@@ -34,6 +35,7 @@ FRAME = struct.Struct("<I")  # seq: client -> server, then each feed input at it
 REPLY = struct.Struct("<I")  # seq: server -> client, followed by the float32 outputs
 FRAME_TIMEOUT = 0.1  # a late frame drops to the small model, like a chestnut fault
 FIRST_FRAME_TIMEOUT = 0.25  # the first frame of a session only: the laptop may still be ramping its GPU clocks
+HANDSHAKE_TIMEOUT = 15.  # fail fast if the laptop is closed/asleep while USB stays enumerated
 LAG_MEAN = 0.045  # rolling-mean round trip above this warns the driver
 LAG_FRAME = 0.05  # this many frames in a row above it fall back
 LAG_FRAMES = 3
@@ -93,17 +95,22 @@ def ffs_strings() -> bytes:
 
 def _ep0_events(fd: int) -> None:
   """Drain ep0: the host's class/vendor requests to the interface (WinUSB sends none) are stalled."""
-  try:
-    while True:
+  while True:
+    try:
       ev = os.read(fd, 12 * 4)
-      for i in range(0, len(ev) - 11, 12):
-        if ev[i + 8] == 4:  # FUNCTIONFS_SETUP
-          try:
-            os.read(fd, 0) if ev[i] & 0x80 else os.write(fd, b"")  # the opposite direction stalls
-          except OSError:
-            pass
-  except OSError:
-    pass
+      if not ev:
+        return
+    except OSError as e:
+      if e.errno in (errno.EINTR, errno.EAGAIN, errno.ESHUTDOWN):
+        time.sleep(0.05)
+        continue
+      return
+    for i in range(0, len(ev) - 11, 12):
+      if ev[i + 8] == 4:  # FUNCTIONFS_SETUP
+        try:
+          os.read(fd, 0) if ev[i] & 0x80 else os.write(fd, b"")  # the opposite direction stalls
+        except OSError:
+          pass
 
 
 class UsbConn:
@@ -118,8 +125,10 @@ class UsbConn:
     self._open = True
     self.rx_time = 0.  # when the latest bytes arrived: the laptop's round trip, however long modeld's own model ran meanwhile
     sys.setswitchinterval(0.001)  # these threads must not wait 5 ms for the GIL behind modeld's main thread at every chunk
-    threading.Thread(target=self._read, args=(ep_out,), daemon=True).start()
-    threading.Thread(target=self._write, args=(ep_in,), daemon=True).start()
+    self._read_thread = threading.Thread(target=self._read, args=(ep_out,), daemon=True)
+    self._write_thread = threading.Thread(target=self._write, args=(ep_in,), daemon=True)
+    self._read_thread.start()
+    self._write_thread.start()
 
   def _fail(self, e: BaseException) -> None:
     with self._cv:
@@ -131,9 +140,10 @@ class UsbConn:
     try:
       while data := os.read(fd, CHUNK):
         with self._cv:
-          self._rx += data
-          self.rx_time = time.perf_counter()
-          self._cv.notify_all()
+          if self._open:
+            self._rx += data
+            self.rx_time = time.perf_counter()
+            self._cv.notify_all()
       raise ConnectionError("laptop link closed")
     except Exception as e:
       self._fail(e)
@@ -143,6 +153,8 @@ class UsbConn:
   def _write(self, fd: int) -> None:
     try:
       while (data := self._tx.get()) is not None:
+        if not self._open:
+          continue
         view = memoryview(data)
         for i in range(0, len(view), CHUNK):
           os.write(fd, view[i:i + CHUNK])
@@ -152,6 +164,11 @@ class UsbConn:
       os.close(fd)
 
   def reset(self) -> "UsbConn":
+    while True:
+      try:
+        self._tx.get_nowait()
+      except queue.Empty:
+        break
     with self._cv:
       self._rx.clear()
       self._open = True
@@ -195,7 +212,16 @@ def usb_conn() -> UsbConn:
   """This process's link to the laptop, a fresh session on it."""
   global _usb
   if _usb is None or _usb.dead is not None:
-    _usb = UsbConn(os.open(FFS / "ep1", os.O_RDWR), os.open(FFS / "ep2", os.O_RDWR))
+    if _usb is not None:
+      _usb._read_thread.join(0.5)
+      _usb._write_thread.join(0.5)
+    ep_in = os.open(FFS / "ep1", os.O_RDWR)
+    try:
+      ep_out = os.open(FFS / "ep2", os.O_RDWR)
+    except OSError:
+      os.close(ep_in)
+      raise
+    _usb = UsbConn(ep_in, ep_out)
   return _usb.reset()
 
 
@@ -222,7 +248,7 @@ def handshake(sock, ref, name) -> dict:
   """Ask the laptop for a model; the answer to this request, not a late one to an earlier attempt."""
   nonce = os.urandom(8).hex()
   send_hello(sock, {"ref": ref, "name": name, "nonce": nonce})
-  sock.settimeout(60)  # loading a cached model onto the laptop GPU
+  sock.settimeout(HANDSHAKE_TIMEOUT)
   while (hello := recv_hello(sock)).get("nonce") != nonce:
     pass
   return hello

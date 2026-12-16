@@ -208,6 +208,10 @@ class SelfdriveD:
     big_active = self.chestnut_active
     chestnut_present = self.sm['deviceState'].chestnutPresent
     model_unavailable = big_active is True and self.sm.seen['modelV2'] and not self.sm.alive['modelV2']
+    # Laptop GPU fallback clears ChestnutActive (None) and keeps modelV2 alive on the warm small model:
+    # clear big_model_active cleanly instead of soft-disabling with "Big Model Failed".
+    if big_active is not False and self.sm.seen['modelV2'] and self.sm.alive['modelV2'] and not self.sm['modelV2'].big:
+      self.big_model_active = False
     big_failed = big_active is False or model_unavailable or (self.big_model_active and not chestnut_present)
     if big_failed and not self.big_model_failed:
       self.events.add(EventName.bigModelFailed)

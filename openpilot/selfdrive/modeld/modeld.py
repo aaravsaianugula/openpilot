@@ -327,6 +327,7 @@ def main(demo=False):
   laptop_thread: threading.Thread | None = None
   laptop_lagging = False
   laptop_failures = 0
+  laptop_connect_failures = 0
 
   def laptop_connect():
     try:
@@ -461,21 +462,35 @@ def main(demo=False):
           if laptop.link_up():
             laptop_thread = threading.Thread(target=laptop_connect, daemon=True)
             laptop_thread.start()
+          else:
+            laptop_connect_failures = 0
+            laptop_failures = 0
         elif laptop_conn:
           conn = laptop_conn.pop()
           laptop_thread = None
-          laptop_next_probe = time.monotonic() + 30.  # after a failed load, don't hammer the laptop
-          if conn is not None:
+          if conn is not None and laptop.link_up() and getattr(conn[0], "dead", None) is None:
             try:
               model = laptop.LaptopModel(small_model, *conn)
+              laptop_connect_failures = 0
+              laptop_next_probe = time.monotonic() + 30.
               params.put_bool("ChestnutActive", True)
               cloudlog.warning(f"laptop gpu: {conn[1]['model']} on {conn[1]['dev']}")
             except Exception:
               conn[0].close()
-              params.put_bool("ChestnutActive", False)
+              params.remove("ChestnutActive")
+              laptop_connect_failures += 1
+              laptop_next_probe = time.monotonic() + min(120., 30. * laptop_connect_failures)
               cloudlog.exception("laptop gpu setup failed")
           else:
-            params.put_bool("ChestnutActive", False)
+            if conn is not None:
+              conn[0].close()
+            params.remove("ChestnutActive")
+            if laptop.link_up():
+              laptop_connect_failures += 1
+              laptop_next_probe = time.monotonic() + min(120., 30. * laptop_connect_failures)
+            else:
+              laptop_connect_failures = 0
+              laptop_next_probe = time.monotonic() + 5.
       except Exception:
         cloudlog.exception("laptop gpu probe failed")
 
@@ -491,24 +506,34 @@ def main(demo=False):
         raise
       # fallback to small model
       cloudlog.exception("big model failed, fall back to small")
-      params.put_bool("ChestnutActive", False)
       assert small_model is not None
       model_output = None
       is_laptop = isinstance(model, laptop.LaptopModel)
       if is_laptop:
+        params.remove("ChestnutActive")
         model.sock.close()
         model_output = model.standby  # the small model ran this frame alongside the laptop: no frame lost, its state warm
+        frame_dropped_filter.x = 0.
+        frame_drop_ratio = 0.
+      else:
+        params.put_bool("ChestnutActive", False)
       model = small_model
       assert model is not None
       if is_laptop:
-        laptop_failures += 1
-        if laptop_failures >= laptop.MAX_FAILURES:
-          laptop_probe_ok = False
-          cloudlog.warning(f"laptop gpu failed {laptop_failures} times, staying on small model")
+        if not laptop.link_up():
+          laptop_failures = 0
+          laptop_connect_failures = 0
+          laptop_next_probe = time.monotonic() + 5.
+          cloudlog.warning("laptop gpu disconnected, switched to small model")
         else:
-          delay = laptop.RETRY_BACKOFF_S * laptop_failures
-          laptop_next_probe = time.monotonic() + delay
-          cloudlog.warning(f"laptop gpu retry {laptop_failures}/{laptop.MAX_FAILURES - 1} in {delay:.0f}s")
+          laptop_failures += 1
+          if laptop_failures >= laptop.MAX_FAILURES:
+            laptop_probe_ok = False
+            cloudlog.warning(f"laptop gpu failed {laptop_failures} times, staying on small model")
+          else:
+            delay = laptop.RETRY_BACKOFF_S * laptop_failures
+            laptop_next_probe = time.monotonic() + delay
+            cloudlog.warning(f"laptop gpu retry {laptop_failures}/{laptop.MAX_FAILURES - 1} in {delay:.0f}s")
       else:
         laptop_probe_ok = False
       if chestnut_state is not None:

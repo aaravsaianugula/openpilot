@@ -106,6 +106,7 @@ def main():
 
 def check_reconnect_policy():
   assert link.MAX_FAILURES >= 2 and link.RECOVERY_FRAMES >= 200 and link.RETRY_BACKOFF_S > 0
+  assert 5. <= link.HANDSHAKE_TIMEOUT <= 20.
   # UsbConn recovers cleanly after close() via reset() + handshake(), matching modeld auto-reconnect
   import json
   import os
@@ -113,6 +114,7 @@ def check_reconnect_policy():
   to_laptop, from_laptop = os.pipe(), os.pipe()
   conn = link.UsbConn(to_laptop[1], from_laptop[0])
   conn.close()
+  conn._tx.put(b"stale_queued_frame")
   def laptop_side():
     head = os.read(to_laptop[0], 8)
     assert head[:4] == link.MAGIC

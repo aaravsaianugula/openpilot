@@ -264,8 +264,17 @@ def test_reconnect_constants_and_reset_handshake():
   import os
   import struct
   assert laptop.MAX_FAILURES >= 2 and laptop.RECOVERY_FRAMES >= 200 and laptop.RETRY_BACKOFF_S > 0
+  assert 5. <= laptop.HANDSHAKE_TIMEOUT <= 20.
   conn, rd, wr = TestUsbLink.pipes()
   conn.close()
+  # Late bytes arriving while closed must not accumulate in _rx
+  os.write(wr, b"stale_late_reply")
+  time.sleep(0.05)
+  assert len(conn._rx) == 0
+  # Stale queued frames dropped while closed and drained on reset() before the next handshake
+  conn._tx.put(b"stale_frame_bytes")
+  time.sleep(0.02)
+  assert conn._tx.empty()
   def laptop_side():
     head = os.read(rd, 8)
     assert head[:4] == laptop.MAGIC
@@ -276,6 +285,14 @@ def test_reconnect_constants_and_reset_handshake():
   t.start()
   assert laptop.handshake(conn.reset(), "ref", "name")["ok"]
   t.join(2)
+
+
+def test_immediate_disconnect_still_produces_standby():
+  """When the laptop turns off or closes before frame 1, LaptopModel.run() raises but standby covers the frame."""
+  m = make_model(serve(close_after=0))
+  with pytest.raises((ConnectionError, OSError)):
+    run(m)
+  assert m.standby == {"small_run": 1}
 
 
 def test_standby_swaps_recurrent_state_buffers():
