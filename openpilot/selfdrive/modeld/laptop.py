@@ -48,6 +48,7 @@ USB_ID = (0x1d6b, 0x0105, 0x0201)  # Linux Foundation "FunctionFS Gadget"; a bcd
 WINUSB_GUID = "{82cbba0c-55a3-4913-b292-6e4f6ac35408}"  # DeviceInterfaceGUID the laptop opens the link by
 CHUNK = 65536  # per bulk read/write: one kernel buffer each, a multiple of every max packet size
 GADGET_UP = f"""set -e
+grep -qs " /sys/kernel/config " /proc/mounts || mount -t configfs none /sys/kernel/config
 g={GADGET}
 mkdir -p $g/strings/0x409 $g/configs/c.1/strings/0x409 $g/functions/ffs.laptop
 echo {USB_ID[0]:#06x} > $g/idVendor; echo {USB_ID[1]:#06x} > $g/idProduct; echo {USB_ID[2]:#06x} > $g/bcdDevice; echo 0x0200 > $g/bcdUSB
